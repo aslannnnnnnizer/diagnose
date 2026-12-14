@@ -1,0 +1,3 @@
+{"id":"case-1","query":"调高屏幕亮度","verdict":"设备调高了音量","dm_log_path":"synthetic/1","dm_log_url":"https://example.invalid/1"}
+{"id":"case-2","query":"调高屏幕亮度","verdict":"设备调高了音量","dm_log_path":"synthetic/2","dm_log_url":"https://example.invalid/2"}
+{"id":"case-3","query":"调高屏幕亮度","verdict":"设备调高了音量","dm_log_path":"synthetic/3","dm_log_url":"https://example.invalid/3"}
