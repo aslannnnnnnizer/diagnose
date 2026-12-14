@@ -1,6 +1,6 @@
 {
   "name": "diagnose-worker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,7 +9,8 @@
   "scripts": {
     "demo": "node cli.js --demo",
     "test": "node --test",
-    "batch": "node cli.js"
+    "batch": "node cli.js",
+    "start": "node server.js"
   },
   "dependencies": {
     "@deepseek-ai/cordis": "4.2.0",

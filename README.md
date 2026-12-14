@@ -1,13 +1,25 @@
 # diagnose · DM 日志归因 Worker
 
-给一条问题样本，Agent 根据当前证据选择下一次检查，提交带出处的归因。第一版提供单样本函数和 JSONL 批跑入口。上传页面、任务队列、私有日志解析和模型服务由部署侧对接。
+给一条问题样本，Agent 根据当前证据选择下一次检查，提交带出处的归因。提供网页工作台、单样本函数和 JSONL 批跑入口。日志解析和模型服务由内部插件对接。
+
+## 启动网页
+
+使用 Node.js 24，在仓库根目录运行。
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm start
+```
+
+访问 [归因工作台](http://127.0.0.1:4317)。默认跑 8 条合成样本，点击故障节点、传播箭头或调查步骤查看证据。点「新建批次」可下载样例并上传。批次仅保留在当前页面，刷新前请导出。
+
+[部署与 HTML 日志解析器接入](docs/web.md) · [插件契约](docs/integration.md) · [解析器接收示例](examples/viewer.html)
 
 ## 先跑合成样例
 
 Windows 或 Linux，Node.js 24。安装使用 npm 或内部镜像，运行样例无需凭据和网络。
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm run demo
 ```

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>DM 日志解析器接入示例</title>
+<h2>解析器收到的定位信息</h2>
+<pre id="location">等待工作台发送定位信息…</pre>
+<script>
+// Replace with the exact deployed origin. Install the listener before page load completes.
+const dashboardOrigin = 'http://127.0.0.1:4317'
+window.addEventListener('message', event => {
+  if (event.origin !== dashboardOrigin || event.source !== window.parent || window.parent === window) return
+  const m = event.data
+  if (m?.type !== 'diagnose.open' || m.version !== 1 ||
+      typeof m.sampleId !== 'string' || typeof m.snapshot !== 'string' ||
+      !(m.locator === null || typeof m.locator === 'string')) return
+  // Replace this rendering with an authorized lookup, display and optional scroll.
+  document.getElementById('location').textContent = JSON.stringify(m, null, 2)
+})
+</script>
+</html>
