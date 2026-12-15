@@ -1,71 +1,46 @@
-# 内部接入 · 契约 1.0
+# 内部接入指南 v1
 
-先用合成样例分别联调。私有项目固定框架提交和 lockfile。复制 `examples/internal.mjs` 到 `private/plugin.mjs`，按需实现同目录的 `ports.mjs`。也可以直接提供默认导出 `{ version: '1.0', prepare, choose }`。插件是服务端可信代码，上传者只提供数据。
+复制 [internal.config.json](../examples/internal.config.json) 到独立内部目录，设置环境变量 DIAGNOSE_CONFIG 为配置文件绝对路径。内部资源路径相对配置文件解析，模型密钥由服务环境传入。保持 DIAGNOSE_DATA 与演示数据目录分开。只有未指定配置时才使用合成服务。
 
-## 1　样本和日志准备
+## 1　数据准备
 
-第一版交换格式为 UTF-8 JSONL。上传模块可自行适配 Excel 等来源。每行的 `id` 是平台分配的样本标识，`verdict` 是评测判词或现网问题描述。额外字段仅交给准备模块。完整样例见 [samples.jsonl](../examples/samples.jsonl)。
+输入每行一个 JSON 对象，id 为非空字符串或整数，query 和 verdict 为非空字符串。现网问题描述可放在 verdict 中。还可以传递 dm_log_path、dm_log_url 及内部字段。[合成示例](../examples/samples.jsonl) 只识别合成引用，不访问实际文件或 URL。
 
-```json
-{"id":"case-1","query":"调高屏幕亮度","verdict":"设备调高了音量","dm_log_path":"synthetic/1","dm_log_url":"https://example.invalid/1"}
-```
+复制 [prepare_template.py](../examples/prepare_template.py) 为 prepare.py，按本地规则实现所引用的内部函数。配置 preparation 指向该模块。后端用同一 Python 解释器启动独立进程，调用 `prepare(row)`。脚本需使用普通 Python 模块名，依赖由内部安装。优先验证同机路径，不可用时以内部脚本下载 URL，校验关联关系和日志结构，生成不可变快照。对上传内容实施目录范围、目标地址、重定向、超时、体积与关联校验。
 
-- `prepareWith` 先调用 `local(path, signal)`。路径不可用时返回 undefined，才会调用 `download(url, signal)`。未提供路径可直接走下载。两者都没有可用来源则返回 source_missing。
-- 路径和 URL 均来自上传文件。内部只允许指定根目录、授权主机和协议，校验真实路径、重定向、大小和超时。下载脚本使用独立参数。拒绝访问时抛出 `new PreparationError('access_denied')`，不会回退。框架不主动打开文件或下载。
-- `verifyAndOpen(row, source, signal)` 做必要解析，用内部执行标识确认同一次请求，不能只比 query。对应不明时拒绝交给模型。可抛出 mismatch、parse_failed、download_failed。原始异常不传给模型，内部另存排障记录。准备未成功时由插件清理已打开的资源。
-- 成功返回下列对象。snapshot 是固定版本的脱敏标识，不能放带签名的 URL。目录按模块、调用或循环切片，由插件决定粒度。只把必要信息交给模型。
+成功返回 `{"snapshot":"batch17.case23.rev4","context":"必要的安全背景"}`。snapshot 最长 256 个 ASCII 字符，可用字母、数字及点、横线、下划线、冒号。需稳定标识本次日志及解析版本。不要携带密钥、原始路径或整条日志。失败返回 `{"error":"mismatch"}`，可选 not_found、download_failed、invalid_log、mismatch。其他异常统一记为准备失败。
 
-```js
-{
-  snapshot: 's1-v3',
-  views: [{ id: 'call.7', description: '第 7 次技能调用的输入输出' }],
-  async read(target, signal) {
-    return { status: 'ok', value: 'display -> volume_up', locator: 's1-v3#/calls/7',
-             truncated: false, redacted: false }
-  },
-  extensions: [],   // 可选
-  async close() {}  // 可选，释放临时文件和句柄
-}
-```
+## 2　MCP 与观测
 
-无记录返回 `{status:'missing', reason:'该批未记录'}`，不可用返回 `{status:'unavailable', reason:'权限不足'}`。value 为非空文本，结构化数据先序列化。上限 8000 字符，超长应在内部切片并声明截断。视图 ID 唯一，限 80 位英数或 _ . -，目录 1 至 64 项。一般文本含 query 和 verdict 限 2000 字符。准确校验见 [contracts.js](../src/contracts.js)。
+用 DSH 原生 MCP Client 连接 stdio 或 streamable-http。每个服务使用唯一 serverName，名称不要包含双下划线。共用服务放在 servers，深入级附加服务放在 deep.servers。首版允许分级配置，不自动升级。接入普通 MCP 工具无需修改 Worker。可先参考 [合成 stdio 服务](../examples/mcp.py)。
 
-**不接模型验收**　从项目根目录运行这段 ES 模块代码，把 demo.prepare 换成自己的函数，使用对应合成行与已知可读视图。它会检查两次读取能否重现，业务对应关系另用错配样本验证。
-
-```js
-import { verifyReader } from './src/verify.js'
-import demo from './examples/plugin.js'
-const row = { id:'case-1', query:'调亮度', verdict:'调错', dm_log_path:'synthetic/1' }
-console.log(await verifyReader(demo.prepare, row, 'tool'))
-```
-
-## 2　接模型
-
-`choose({messages, tools}, signal)` 每轮收到完整消息和本轮允许的工具定义。返回一个 `{ name, arguments }`，arguments 是对象。示例检查如下。
+- command 为 @python 时框架替换为本服务的 Python 路径，args 第一项按配置目录解析。其它命令使用绝对路径或受控 PATH。每次启动注入 DIAGNOSE_SNAPSHOT、DIAGNOSE_RUN。
+- HTTP 连接收到 X-Diagnose-Snapshot 和 X-Diagnose-Run 请求头。服务端须自行认证并限制请求范围。模型参数不能覆盖快照绑定。避免把密钥放在配置明文或工具结果里。
+- sources 按服务器指定 kind，execution 表示本次执行，rule 表示业务判据，history 表示历史参考。不同信任级别分开注册。visibleArgs 仅列允许在看板展示的参数。工具名由原生客户端生成，例如 mcp__trace__read。
+- 建议工具参数包含 target、question、if_yes、if_no，参数必须由内部端再次校验。普通 MCP 工具仍可调用。需要被报告引用的工具应返回以下对象，放入 structuredContent 或单个 text 块的 JSON 内容，确保模型也能看到证据编号。
 
 ```json
-{"name":"read_trace","arguments":{"target":"call.7","question":"显示技能是否选错工具？","if_yes":"若调用音量工具，核实实际执行结果","if_no":"若技能本身是音频，向上核实分发"}}
+{"status":"ok","id":"run17-trace-3","snapshot":"batch17.case23.rev4","value":{"selected":"sound"},"locator":"$.device.service","truncated":false,"redacted":true}
 ```
 
-模型按当轮 schema 调用 submit_report。消息采用文本及 function tool_calls，工具定义为 name、description、parameters。兼容 Chat Completions 的内网网关可用 [modelWith](../src/model.js) 包装 `complete(body, signal)`，返回非流式响应。无默认地址、模型和凭据。网关需支持单轮一个工具调用。自定义模型可直接实现 choose。先用 `{...demo, choose: yourChoose}` 驱动三条样例。
+id 在调查内唯一，建议加运行标识前缀。locator 是解析器能还原的字符串。value 只能包含获准展示的观测。工具完成脱敏与截断并如实提供标志。缺失示例为 `{"status":"missing","snapshot":"batch17.case23.rev4","reason":"未记录该字段"}`。错误快照或不完整的执行观测不可引用。仅检查可展示字段不能替代工具端脱敏，原生 Session 可能保留完整工具响应。
 
-## 3　Tool、MCP、Skill
+## 3　技能、模型与业务背景
 
-每个只读扩展为 `{ name, description, read(target, signal) }`，返回同一观测格式。名称用小写字母开头，后接小写英数或下划线，最多 48 位。target 为字符串，工具描述写清可接受的值。禁止由模型指定服务端点、任意方法或本机路径。所有回调应响应 AbortSignal，框架超时后会停止等待，同进程插件需要自行终止后台任务。
+skills 列表放受信任的技能根目录，子目录提供带 name、description 的 SKILL.md，见 [示例](../examples/skills/device-check/SKILL.md)。默认不扫描用户目录。业务背景、错误类型定义等通过 prompts 文件追加，专项技能通过 deep.skills 加入。无知识库时删除 deep.servers 里的示例配置。
 
-- 自定义工具直接写 read。查询本样本的证据应注册为 trace 视图，底层也可调用内部 MCP。
-- [mcpReader](../src/extensions.js) 绑定一个已授权客户端和固定的服务端方法，传入 `{target}`，decode 把结果转为观测。连接、鉴权和返回脱敏由内部负责。
-- skillReader 接收版本化 ID 到手册正文的映射，按需读文本。可放 22 类错误的定义和判据。首版不执行 Skill 脚本。
+provider 直接交给原生 llm-pi-ai。配置兼容 API 类型、明确的 baseURL、apiKeyEnv 和 models，model 必须匹配模型 ID。模板以 OpenAI Chat Completions 为例，要求支持流式工具调用。将 INTERNAL_MODEL_KEY 设为实际凭据。只给受信任服务配置必要的 passEnv。检查上下文窗口、保留输出和 headroomTokens 的和是否合理。内部配置的 compaction、pruner 可覆盖原生策略。
 
-## 4　交给批跑平台
+## 4　日志解析器
 
-```sh
-node cli.js examples/samples.jsonl examples/plugin.js basic
-node cli.js private/input.jsonl private/plugin.mjs deep > private/results.jsonl
+viewer 设为内部页面的固定 HTTP(S) URL，建议独立来源。参考 [viewer.html](../examples/viewer.html) 将 dashboardOrigin 改为实际工作台来源。解析页允许该工作台嵌入，监听消息时同时校验 origin、source、type、version 及字段类型。看板向固定目标来源发送以下消息。
+
+```json
+{"type":"diagnose.open","version":1,"sampleId":"case-1","snapshot":"batch17.case23.rev4","locator":"$.device.intent"}
 ```
 
-平台也可直接导入 [diagnose](../src/worker.js)。默认 basic 允许 6 次读取、9 次模型调用、90 秒，deep 为 14 次、18 次、240 秒。第三个参数可传 `{level:'basic', limits:{reads:3}}`。最后一轮只开放提交。上限可调，应用内部样本测算。CLI 顺序执行，忽略空行，每条输出携带行号，任一行未提交则退出码为 1。输出含日志片段，按内部数据管理。
+点击 DM 日志时 locator 为 null。解析器自行鉴权、读取快照和跳转字段。未配置时仅显示已保存片段。
 
-- submitted 表示报告通过结构校验，允许根因未知。history 是检查顺序、判别条件和观测，report.findings 是异常，links 是有证据的传播方向，roots 是发现 ID，gaps 是缺口。引用需结合本行 snapshot 和 history 回查，E1 等 ID 只在本次调查有效。R 前缀为参考资料。
-- invalid_row、prepare_error 单独统计。model_error、worker_error、timeout、incomplete 不计为已完成归因。cleanupFailed 表示清理失败。不要把出错当作业务异常。
-- 真实验收固定同批快照，对比内部单次调用。盲测同表象异因、关键证据缺失、增加中性片段三种情形。人工核查读到的字段是否足以支持传播、是否会随无关证据改判，并记录成功率、耗时和调用次数。
+## 5　联调顺序
+
+先用 demo.json 的合成工具和本地端点运行自动测试。再用内部模型配合合成准备模块、MCP 与技能单独验证 Provider，随后依次替换准备模块和 Trace 服务，核对证据是否可回查，最后加入知识库和解析页。固定内部配置版本、框架提交及快照做新旧版对照。

@@ -1,3 +1,0 @@
-invalid
-{"id":"missing","query":"q","verdict":"v"}
-{"id":"case-2","query":"调高屏幕亮度","verdict":"设备调高了音量","dm_log_path":"synthetic/2"}

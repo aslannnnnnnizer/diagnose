@@ -1,0 +1,5 @@
+# One-shot runner with a fixed stdin/JSON contract. Credentials stay in the environment.
+- insert:
+    - id: headless-runner
+      name: '@deepseek-ai/dsh-headless'
+      config: {task: "-", json: true}

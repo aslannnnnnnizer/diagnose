@@ -1,45 +1,41 @@
-# diagnose · DM 日志归因 Worker
+# Diagnose 1.0
 
-给一条问题样本，Agent 根据当前证据选择下一次检查，提交带出处的归因。提供网页工作台、单样本函数和 JSONL 批跑入口。日志解析和模型服务由内部插件对接。
+面向内部问答问题样本的批量归因工作台。上传 UTF-8 JSONL，服务端准备固定快照，每个样本启动独立的 DSH Headless 调查。看板把工具检查过程、报告中的因果关系和原始证据定位分开展示。
 
-## 启动网页
+**首次体验用合成数据。** 本地模型端点按脚本产生工具调用，DSH 实际执行模型请求、Skill 加载、MCP、会话持久化和上下文管理。演示用来核对工程链路，不能衡量真实模型的定位准确率。
 
-使用 Node.js 24，在仓库根目录运行。
+## 快速启动
 
-```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm start
+准备 x64 Windows 或 Linux、Python 3.10 的 moto 环境，以及带 npm 的 Node 引导环境。构建时下载项目专用 Node 24.22.3、pnpm 11.28.5 及锁定依赖。无需旁边的 DSH 仓库。
+
+Windows PowerShell
+
+```powershell
+conda activate moto
+.\scripts\build.ps1
+.\scripts\start.ps1
 ```
 
-访问 [归因工作台](http://127.0.0.1:4317)。默认跑 8 条合成样本，点击故障节点、传播箭头或调查步骤查看证据。点「新建批次」可下载样例并上传。批次仅保留在当前页面，刷新前请导出。
-
-[部署与 HTML 日志解析器接入](docs/web.md) · [插件契约](docs/integration.md) · [解析器接收示例](examples/viewer.html)
-
-## 先跑合成样例
-
-Windows 或 Linux，Node.js 24。安装使用 npm 或内部镜像，运行样例无需凭据和网络。
+Linux
 
 ```sh
-npm test
-npm run demo
+conda activate moto
+sh scripts/build.sh
+sh scripts/start.sh
 ```
 
-三条样本都是「调亮度却调了音量」。实际使用 DSH Agent Loop，模型由可重复的测试程序代替。测试程序根据工具结果选下一步，业务路径仅存在于 [examples/plugin.js](examples/plugin.js)。
+打开 [归因工作台](http://127.0.0.1:4327)，选择「运行示例批次」或在「新建批次」上传 [samples.jsonl](examples/samples.jsonl)。三条问题表象相同，分别演示意图错误传播、工具调用错误和上游缺证。点击因果图中的箭头查看依据，再点击证据编号查看定位。刷新或关闭浏览器不会停止服务端批次。
 
-| 样本 | 实际检查顺序 | 报告 |
-| --- | --- | --- |
-| case-1 | tool → skill → route | 意图错误传播到技能和工具 |
-| case-2 | tool → skill | 显示技能选错工具 |
-| case-3 | tool → skill → route 缺失 | 两处异常，根因留空 |
+## 接入与维护
 
-## 内部分工
+| 目标 | 入口 |
+| --- | --- |
+| 理解职责、批次生命周期与隔离边界 | [架构](docs/architecture.md) |
+| 内部并行开发准备模块、工具、技能、模型和解析器 | [接入指南](docs/integration.md) · [配置模板](examples/internal.config.json) |
+| 核对归因要求与报告校验 | [业务规范](docs/diagnosis.md) · [Schema](diagnosis/schemas/report.json) |
+| 检查 476 个上游包与实际构建范围 | [裁剪清单](docs/inventory.md) · [上游差异](docs/upstream.md) |
+| 部署、验收、排障 | [操作手册](docs/operations.md) |
 
-| 谁先开工 | 对接点 | 可独立完成的验收 |
-| --- | --- | --- |
-| 样本和日志 | `prepare(row, signal)` | 本地读取、下载回退、错配拒绝、固定快照 |
-| trace 工具 | `read(target, signal)` | 同一视图可复查，缺失和截断可区分 |
-| 模型 | `choose(request, signal)` | 用合成 trace 驱动内部模型，逐次返回一个工具调用 |
-| 知识库、MCP、Skill | `extensions` | 深入级可查，参考资料不能冒充本次执行证据 |
-| 平台与看板 | `diagnose(row, plugin, options)` | 按状态统计，分开展示检查记录和业务因果链 |
+默认仅监听本机。全体访问者共享上传记录、观察结果及操作权限。内部部署请用受限网络、受控服务账号和独立数据目录。**禁止将真实日志、内部地址、密钥、判据或运行目录提交到本仓库。**
 
-**从 [内部接入指南](docs/integration.md) 开始**，模板在 [examples/internal.mjs](examples/internal.mjs)。第一版契约为 `1.0`。实际插件和样本保留在内部项目。设计范围、取舍和升级方法见 [DSH 基线](docs/design.md)。
+DSH 来自 [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness/tree/5cbf6b8d614020bb10f4c1343b0f26c61a40767f)，上游 [MIT 许可证](dsh/LICENSE) 和 [第三方声明](dsh/THIRD_PARTY_NOTICES.md) 随源码保留。

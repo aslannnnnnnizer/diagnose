@@ -144,3 +144,10 @@ iframe{width:100%;height:66vh;border:1px solid var(--line);border-radius:8px;mar
 .eyebrow{min-width:0;max-width:100%}
 .heading h1,.stats,.meta,.node-top{min-width:0}
 .step-title strong{min-width:0}
+
+.badge.prep{color:#b34223}
+.badge.cancelled{color:#73798a}
+.step-body pre,.block pre{max-height:320px;overflow:auto}
+.empty .primary{margin:14px auto}
+.stats{justify-content:flex-end}
+@media(max-width:760px){.stats{justify-content:flex-start}}

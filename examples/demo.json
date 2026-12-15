@@ -1,0 +1,71 @@
+{
+  "preparation": "prepare.py",
+  "model": "demo",
+  "provider": {
+    "api": "openai-completions",
+    "apiKeyEnv": "EXAMPLE_KEY",
+    "baseURL": "http://127.0.0.1:1/v1",
+    "retryPolicy": {
+      "mode": "normal",
+      "maxRetries": 0
+    },
+    "models": [
+      {
+        "id": "demo",
+        "name": "Demo",
+        "contextWindow": 64000
+      }
+    ]
+  },
+  "skills": [
+    "skills"
+  ],
+  "servers": [
+    {
+      "serverName": "trace",
+      "transport": "stdio",
+      "command": "@python",
+      "args": [
+        "../examples/mcp.py"
+      ],
+      "env": {
+        "DEMO_KIND": "trace"
+      },
+      "failOnStartupError": true
+    }
+  ],
+  "sources": {
+    "trace": {
+      "kind": "execution",
+      "visibleArgs": [
+        "target",
+        "question",
+        "if_yes",
+        "if_no"
+      ]
+    },
+    "kb": {
+      "kind": "history",
+      "visibleArgs": [
+        "target",
+        "question"
+      ]
+    }
+  },
+  "deep": {
+    "servers": [
+      {
+        "serverName": "kb",
+        "transport": "stdio",
+        "command": "@python",
+        "args": [
+          "../examples/mcp.py"
+        ],
+        "env": {
+          "DEMO_KIND": "kb"
+        },
+        "failOnStartupError": true
+      }
+    ]
+  }
+}

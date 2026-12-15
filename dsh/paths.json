@@ -1,0 +1,502 @@
+{
+  "@deepseek-ai/cordis": {
+    "dir": "vendor/cordis",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/cordis-plugin-loader": {
+    "dir": "vendor/loader",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/cordis-plugin-timer": {
+    "dir": "vendor/timer",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/cosmokit": {
+    "dir": "vendor/cosmokit",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-agent": {
+    "dir": "packages/core/agent",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts"
+    }
+  },
+  "@deepseek-ai/dsh-agent-default-model": {
+    "dir": "packages/core/agent-default-model",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-agent-loop": {
+    "dir": "packages/core/agent-loop",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-attachment": {
+    "dir": "packages/attachment/attachment",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts"
+    }
+  },
+  "@deepseek-ai/dsh-attachment-local": {
+    "dir": "packages/attachment/attachment-local",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-brand": {
+    "dir": "packages/util/brand",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-compaction": {
+    "dir": "packages/compaction/compaction",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts",
+      "./checkpoint": "src/checkpoint.ts"
+    }
+  },
+  "@deepseek-ai/dsh-compaction-basic": {
+    "dir": "packages/compaction/compaction-basic",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-compaction-image-offload": {
+    "dir": "packages/compaction/compaction-image-offload",
+    "exports": {
+      ".": "src/index.ts",
+      "./projection": "src/projection.ts"
+    }
+  },
+  "@deepseek-ai/dsh-compaction-tool-result-pruner": {
+    "dir": "packages/compaction/compaction-tool-result-pruner",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-credentials": {
+    "dir": "packages/credentials/credentials",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts"
+    }
+  },
+  "@deepseek-ai/dsh-error": {
+    "dir": "packages/util/error",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-fs": {
+    "dir": "packages/fs/fs",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-fs-exec-host": {
+    "dir": "packages/fs/fs-exec-host",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-fs-local": {
+    "dir": "packages/fs/fs-local",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-fs-patch": {
+    "dir": "packages/fs/fs-patch",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-fs-sandbox": {
+    "dir": "packages/fs/fs-sandbox",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-headless": {
+    "dir": "packages/bundle/headless",
+    "exports": {
+      ".": "src/index.ts",
+      "./startup": "src/startup.ts"
+    }
+  },
+  "@deepseek-ai/dsh-home-paths": {
+    "dir": "packages/util/home-paths",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-http-proxy": {
+    "dir": "packages/util/http-proxy",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-launch-environment": {
+    "dir": "packages/util/launch-environment",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-lazy-require": {
+    "dir": "packages/util/lazy-require",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-llm": {
+    "dir": "packages/llm/llm",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts",
+      "./message": "src/message.ts",
+      "./assistant-stream": "src/assistant-stream.ts",
+      "./typert": "src/typert.host.ts",
+      "./remote": "src/typert.remote-client.ts"
+    }
+  },
+  "@deepseek-ai/dsh-llm-pi-ai": {
+    "dir": "packages/llm/llm-pi-ai",
+    "exports": {
+      ".": "src/index.ts",
+      "./provider": "src/provider-row.ts"
+    }
+  },
+  "@deepseek-ai/dsh-llm-retry": {
+    "dir": "packages/llm/llm-retry",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts"
+    }
+  },
+  "@deepseek-ai/dsh-mcp-client": {
+    "dir": "packages/mcp/mcp-client",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts"
+    }
+  },
+  "@deepseek-ai/dsh-mcp-resources": {
+    "dir": "packages/mcp/mcp-resources",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-output-retention": {
+    "dir": "packages/util/output-retention",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-repeat-tool-reminder": {
+    "dir": "packages/guard/repeat-tool-reminder",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-sandbox": {
+    "dir": "packages/sandbox/sandbox",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-sandbox-local": {
+    "dir": "packages/sandbox/sandbox-local",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-sandbox-policy": {
+    "dir": "packages/sandbox/sandbox-policy",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-sandbox-windows-acl": {
+    "dir": "packages/sandbox/sandbox-windows-acl",
+    "exports": {
+      ".": "src/index.ts",
+      "./runner": "src/runner.ts"
+    }
+  },
+  "@deepseek-ai/dsh-scope": {
+    "dir": "packages/core/scope",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session": {
+    "dir": "packages/core/session",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-checkpoint-policy": {
+    "dir": "packages/session/session-checkpoint-policy",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-data": {
+    "dir": "packages/core/session-data",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-data-persisted": {
+    "dir": "packages/session/session-data-persisted",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-format": {
+    "dir": "packages/session/session-format",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-format-catalog": {
+    "dir": "packages/session/session-format-catalog",
+    "exports": {
+      ".": "src/index.ts",
+      "./message-projections": "src/message-projections.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-format-v0-to-v1": {
+    "dir": "packages/session/session-format-v0-to-v1",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-format-v1-to-v2": {
+    "dir": "packages/session/session-format-v1-to-v2",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-format-v2-to-v3": {
+    "dir": "packages/session/session-format-v2-to-v3",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-format-v3-to-v4": {
+    "dir": "packages/session/session-format-v3-to-v4",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-persistence": {
+    "dir": "packages/session/session-persistence",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-persistence-jsonl": {
+    "dir": "packages/session/session-persistence-jsonl",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-projection": {
+    "dir": "packages/session/session-projection",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-query": {
+    "dir": "packages/session-query/session-query",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-store": {
+    "dir": "packages/core/session-store",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-session-title": {
+    "dir": "packages/session/session-title",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts",
+      "./client": "src/client.ts"
+    }
+  },
+  "@deepseek-ai/dsh-skill": {
+    "dir": "packages/skill/skill",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-skill-filesystem": {
+    "dir": "packages/skill/skill-filesystem",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-storage": {
+    "dir": "packages/storage/storage",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-storage-domain": {
+    "dir": "packages/storage/storage-domain",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-storage-json": {
+    "dir": "packages/storage/storage-json",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-subprocess": {
+    "dir": "packages/subprocess/subprocess",
+    "exports": {
+      ".": "src/index.ts",
+      "./control": "src/control.ts"
+    }
+  },
+  "@deepseek-ai/dsh-subprocess-local": {
+    "dir": "packages/subprocess/subprocess-local",
+    "exports": {
+      ".": "src/index.ts",
+      "./runner": "src/runner.ts",
+      "./output": "src/output.ts"
+    }
+  },
+  "@deepseek-ai/dsh-system-prompt": {
+    "dir": "packages/core/system-prompt",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-timeout": {
+    "dir": "packages/util/timeout",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-token-meter": {
+    "dir": "packages/llm/token-meter",
+    "exports": {
+      ".": "src/index.ts",
+      "./client": "src/client.ts",
+      "./estimate": "src/estimate.ts"
+    }
+  },
+  "@deepseek-ai/dsh-tool-call-timeout-policy": {
+    "dir": "packages/guard/timeout-policy",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-tool-registry-native": {
+    "dir": "packages/core/tool-registry-native",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-tool-skill": {
+    "dir": "packages/skill/tool-skill",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-tools": {
+    "dir": "packages/core/tools",
+    "exports": {
+      ".": "src/index.ts",
+      "./pipeline": "src/pipeline.ts"
+    }
+  },
+  "@deepseek-ai/dsh-typert-protocol": {
+    "dir": "packages/typert/protocol",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts",
+      "./remote-info": "src/remote-info.ts"
+    }
+  },
+  "@deepseek-ai/dsh-user-approval": {
+    "dir": "packages/interaction/user-approval",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts"
+    }
+  },
+  "@deepseek-ai/dsh-util-bwrap": {
+    "dir": "packages/util/bwrap",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-util-crypto": {
+    "dir": "packages/util/crypto",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-util-file-operations": {
+    "dir": "packages/util/file-operations",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-util-time": {
+    "dir": "packages/util/time",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-util-values": {
+    "dir": "packages/util/values",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-win32-process": {
+    "dir": "packages/subprocess/win32-process",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  },
+  "@deepseek-ai/dsh-working-directory": {
+    "dir": "packages/session/working-directory",
+    "exports": {
+      ".": "src/index.ts",
+      "./types": "src/types.ts"
+    }
+  },
+  "@deepseek-ai/schemastery": {
+    "dir": "vendor/schemastery",
+    "exports": {
+      ".": "src/index.ts"
+    }
+  }
+}

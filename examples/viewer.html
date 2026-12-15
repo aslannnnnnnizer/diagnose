@@ -6,7 +6,7 @@
 <pre id="location">等待工作台发送定位信息…</pre>
 <script>
 // Replace with the exact deployed origin. Install the listener before page load completes.
-const dashboardOrigin = 'http://127.0.0.1:4317'
+const dashboardOrigin = 'http://127.0.0.1:4327'
 window.addEventListener('message', event => {
   if (event.origin !== dashboardOrigin || event.source !== window.parent || window.parent === window) return
   const m = event.data

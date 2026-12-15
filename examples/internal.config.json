@@ -1,0 +1,71 @@
+{
+  "preparation": "prepare.py",
+  "model": "internal-model",
+  "provider": {
+    "api": "openai-completions",
+    "apiKeyEnv": "INTERNAL_MODEL_KEY",
+    "baseURL": "https://model.example.invalid/v1",
+    "retryPolicy": {
+      "mode": "normal",
+      "maxRetries": 2
+    },
+    "models": [
+      {
+        "id": "internal-model",
+        "name": "Internal",
+        "contextWindow": 64000
+      }
+    ]
+  },
+  "skills": [
+    "skills"
+  ],
+  "servers": [
+    {
+      "serverName": "trace",
+      "transport": "stdio",
+      "command": "@python",
+      "args": [
+        "trace_mcp.py"
+      ],
+      "env": {},
+      "failOnStartupError": true
+    }
+  ],
+  "sources": {
+    "trace": {
+      "kind": "execution",
+      "visibleArgs": [
+        "target",
+        "question",
+        "if_yes",
+        "if_no"
+      ]
+    },
+    "kb": {
+      "kind": "history",
+      "visibleArgs": [
+        "target",
+        "question"
+      ]
+    }
+  },
+  "deep": {
+    "servers": [
+      {
+        "serverName": "kb",
+        "transport": "streamable-http",
+        "url": "https://kb.example.invalid/mcp",
+        "failOnStartupError": true
+      }
+    ],
+    "skills": [
+      "advanced-skills"
+    ]
+  },
+  "prompts": [
+    "business.md"
+  ],
+  "viewer": "",
+  "concurrency": 2
+}

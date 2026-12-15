@@ -1,0 +1,13 @@
+packages: []
+minimumReleaseAge: 0
+allowBuilds:
+  esbuild: true
+  koffi: true
+  '@google/genai': false
+  protobufjs: false
+  msw: false
+patchedDependencies:
+  '@earendil-works/pi-ai@1.10.0': dsh/patches/@earendil-works__pi-ai@1.10.0.patch
+overrides:
+  'undici@^7': '7.30.2'
+  'undici@^8': '8.12.4'

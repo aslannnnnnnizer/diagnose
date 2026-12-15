@@ -1,0 +1,10 @@
+{
+  "basic": {
+    "steps": 10,
+    "seconds": 180
+  },
+  "deep": {
+    "steps": 25,
+    "seconds": 600
+  }
+}

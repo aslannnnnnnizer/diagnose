@@ -1,0 +1,131 @@
+"""Deterministic OpenAI streaming fixture. Never used by the internal profile."""
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def restored(messages):
+    for m in reversed(messages):
+        text = m.get("content")
+        if isinstance(text,list):
+            text = "\n".join(x.get("text","") for x in text)
+        if text and "DEMO_STATE=" in text:
+            return json.JSONDecoder().raw_decode(text.split("DEMO_STATE=")[-1])[0]
+    return {}
+
+
+def summary(messages):
+    state = restored(messages)
+    for m in messages:
+        if m["role"] == "tool":
+            text = m["content"]
+            if isinstance(text,list):
+                text = text[0]["text"]
+            if '"locator"' in text:
+                d = json.loads(text)
+                d["value"].pop("padding",None)
+                state[d["locator"].split(".")[-1]] = d
+    return "DEMO_STATE="+json.dumps(state)
+
+
+def decide(payload):
+    messages = payload["messages"]
+    compact = "CONTEXT CHECKPOINT COMPACTION" in str(messages[-1])
+    previous = [m for m in messages if m["role"] == "tool"]
+    tools = [t["function"]["name"] for t in payload.get("tools",[])]
+    if compact:
+        return "本次压缩后按证据编号继续。"+summary(messages)
+    checkpoint = restored(messages)
+    assert "skill" in tools and "mcp__trace__read" in tools, tools
+    assert set(tools) <= {"skill", "mcp__trace__read", "mcp__kb__read",
+                          "list_mcp_resource_templates","list_mcp_resources","read_mcp_resource"}, tools
+    if not previous and not checkpoint:
+        return [("skill", {"name": "device-check"})]
+    evidence = checkpoint
+    for m in previous:
+        text = m["content"]
+        if isinstance(text, list):
+            text = text[0]["text"]
+        if '"locator"' in text:
+            # The long fixture may have a pruned body. References are at the front.
+            text = text.split('"padding"')[0].rstrip(", ")
+            data = json.JSONDecoder().raw_decode(text[text.index("{"):]+ "}}")[0]
+            evidence[data["locator"].split(".")[-1]] = data
+
+    def read(target, question, yes, no):
+        return ("mcp__trace__read", dict(target=target, question=question, if_yes=yes, if_no=no))
+
+    if not evidence:
+        return [read("action", "实际指令是否调节音量？", "核对服务选择", "复核判词与执行差异"),
+                read("note", "是否同时出现低电量告警？", "单独记录", "排除告警")]
+    called = evidence["action"]["value"]["called"]
+    wrong = called == "volume"
+    if wrong and "service" not in evidence:
+        return [read("service", "是否选中声音服务？", "追溯上游意图", "核对工具映射")]
+    routed = wrong and evidence["service"]["value"]["selected"] == "sound"
+    if routed and "intent" not in evidence and not any('"missing"' in str(x) for x in previous):
+        return [read("intent", "上游是否下发声音意图？", "核对传播关系", "保留来源缺口")]
+    findings, links, roots, gaps = [], [], [], []
+    def finding(key, label, expected, actual, impact="supported"):
+        findings.append(dict(id=key, label=label, expected=expected, actual=actual,
+                             impact=impact, evidence=[evidence[key]["id"]]))
+    def link(a, b, mechanism):
+        links.append({"from": a, "to": b, "mechanism": mechanism,
+                      "evidence": [evidence[k]["id"] for k in (a,b)]})
+    if wrong:
+        finding("action", "工具调用错误", "调节屏幕亮度", "调节了音量")
+        if routed:
+            finding("service", "服务选择错误", "display", "sound")
+            link("service","action","工具调用方为所选声音服务")
+            if evidence.get("intent",{}).get("value",{}).get("classified") == "sound":
+                finding("intent", "意图识别错误", "display", "sound")
+                link("intent","service","声音意图直接决定了本次服务分发")
+                roots.append("intent")
+            else:
+                gaps.append("意图来源缺失，不能确认服务选择的上游原因")
+        else:
+            roots.append("action")
+    else:
+        gaps.append("日志记录为亮度操作，与判词冲突，缺少端侧反馈")
+    if evidence.get("note",{}).get("value",{}).get("battery") == "low":
+        finding("note", "低电量告警", "正常", "低电量，与问题的关系未知", "uncertain")
+    return dict(version=1, phenomenon="请求调亮屏幕，反馈音量增加",
+                summary="已回查调用方和实际指令" if wrong else "判词与执行记录冲突",
+                findings=findings, links=links, roots=roots, gaps=gaps,
+                suggestions=["复核意图分类"] if routed and roots else ["补查端侧反馈或工具映射"])
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if hasattr(self.server, "record"):
+            self.server.record.append(payload)
+        result = decide(payload)
+        delta = {"role":"assistant"}
+        is_call = isinstance(result, list)
+        if is_call:
+            delta["tool_calls"] = [dict(index=i, id=f"call_{len(payload['messages'])}_{i}",
+                type="function", function=dict(name=name, arguments=json.dumps(args, ensure_ascii=False)))
+                for i,(name,args) in enumerate(result)]
+        else:
+            delta["content"] = result if isinstance(result,str) else json.dumps(result, ensure_ascii=False)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for d, finish in [(delta,None), ({}, "tool_calls" if is_call else "stop")]:
+            chunk = dict(id="chatcmpl-demo", object="chat.completion.chunk", created=int(time.time()),
+                         model="demo", choices=[dict(index=0, delta=d, finish_reason=finish)])
+            if finish:
+                chunk["usage"] = dict(prompt_tokens=320,completion_tokens=80,total_tokens=400)
+            self.wfile.write(("data: "+json.dumps(chunk)+"\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+def start():
+    server = ThreadingHTTPServer(("127.0.0.1",0), Handler)
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    return server

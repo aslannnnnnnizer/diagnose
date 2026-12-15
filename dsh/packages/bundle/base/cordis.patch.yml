@@ -1,0 +1,70 @@
+# Diagnose v1 selection from upstream 5cbf6b8d, no shell/UI/telemetry
+- insert:
+    - id: timer
+      name: '@deepseek-ai/cordis-plugin-timer'
+    - id: llm
+      name: '@deepseek-ai/dsh-llm'
+    - id: session
+      name: '@deepseek-ai/dsh-session-store'
+    - id: agent
+      name: '@deepseek-ai/dsh-agent'
+    - id: agent-default-model
+      name: '@deepseek-ai/dsh-agent-default-model'
+    - id: llm-retry
+      name: '@deepseek-ai/dsh-llm-retry'
+    - id: llm-pi-ai
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+    - id: session-persistence-jsonl
+      name: '@deepseek-ai/dsh-session-persistence-jsonl'
+    - id: session-data-persisted
+      name: '@deepseek-ai/dsh-session-data-persisted'
+    - id: attachment-local
+      name: '@deepseek-ai/dsh-attachment-local'
+    - id: working-directory
+      name: '@deepseek-ai/dsh-working-directory'
+    - id: session-projection
+      name: '@deepseek-ai/dsh-session-projection'
+    - id: storage
+      name: '@deepseek-ai/dsh-storage'
+    - id: storage-json
+      name: '@deepseek-ai/dsh-storage-json'
+    - id: storage-domain
+      name: '@deepseek-ai/dsh-storage-domain'
+    - id: subprocess
+      name: '@deepseek-ai/dsh-subprocess-local'
+    - id: sandbox
+      name: '@deepseek-ai/dsh-sandbox-local'
+    - id: sandbox-policy
+      name: '@deepseek-ai/dsh-sandbox-policy'
+    - id: approval
+      name: '@deepseek-ai/dsh-user-approval'
+    - id: skill
+      name: '@deepseek-ai/dsh-skill'
+    - id: skill-filesystem
+      name: '@deepseek-ai/dsh-skill-filesystem'
+    - id: tool-skill
+      name: '@deepseek-ai/dsh-tool-skill'
+    - id: token-meter
+      name: '@deepseek-ai/dsh-token-meter'
+    - id: compaction-basic
+      name: '@deepseek-ai/dsh-compaction-basic'
+    - id: timeout-policy
+      name: '@deepseek-ai/dsh-tool-call-timeout-policy'
+    - id: session-checkpoint-policy
+      name: '@deepseek-ai/dsh-session-checkpoint-policy'
+    - id: tool-result-pruner
+      name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+    - id: repeat-tool-reminder
+      name: '@deepseek-ai/dsh-repeat-tool-reminder'
+    - id: mcp-resources
+      name: '@deepseek-ai/dsh-mcp-resources'
+    - id: tools
+      name: '@deepseek-ai/dsh-tools'
+    - id: tool-registry-native
+      name: '@deepseek-ai/dsh-tool-registry-native'
+    - id: system-prompt
+      name: '@deepseek-ai/dsh-system-prompt'
+    - id: agent-loop
+      name: '@deepseek-ai/dsh-agent-loop'
+    - id: fs-sandbox
+      name: '@deepseek-ai/dsh-fs-sandbox'
