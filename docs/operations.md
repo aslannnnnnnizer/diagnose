@@ -7,7 +7,7 @@
 ```sh
 python -m pip install -r requirements.lock
 python scripts/build.py
-python -m pytest tests -q --basetemp=.runtime/pytest
+python -m pytest tests -q --basetemp=.diagnose-pytest
 python -m backend.app
 ```
 

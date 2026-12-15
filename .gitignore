@@ -13,3 +13,4 @@ __pycache__/
 !examples/*.jsonl
 *.log
 .venv/
+.diagnose-pytest/
