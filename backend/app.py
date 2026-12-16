@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Request, Response, Query
 from fastapi.staticfiles import StaticFiles
 from fastapi.concurrency import run_in_threadpool
-from .settings import Settings, ROOT, DATA
+from .settings import ModelUnavailable, Settings, ROOT, DATA
 from .storage import Store, parse
 from .tasks import Scheduler
 
@@ -46,7 +46,9 @@ def create(data=DATA,config=None):
     @app.get("/api/config")
     def info():
         samples = ROOT/"examples/samples.jsonl"
-        return dict(synthetic=settings.demo,viewer=settings.viewer,
+        default = settings.plan(check_available=False, include_catalog=False)
+        return dict(synthetic=settings.demo,viewer=settings.viewer,displayName=settings.display_name,
+                    providers=settings.choices(),defaultModel={k:default[k] for k in ("provider","model")},
                     samples=[json.loads(s) for s in samples.read_text("utf8").splitlines()] if settings.demo else [])
 
     @app.get("/api/batches")
@@ -55,7 +57,14 @@ def create(data=DATA,config=None):
 
     @app.post("/api/batches",status_code=201)
     async def upload(request: Request,level: Literal["basic","deep"]="basic",
-                     name: str=Query("未命名批次",max_length=255), file: str=Query("samples.jsonl",max_length=255)):
+                     name: str=Query("未命名批次",max_length=255), file: str=Query("samples.jsonl",max_length=255),
+                     provider: str | None=Query(None,max_length=64), model: str | None=Query(None,max_length=512)):
+        try:
+            selection = settings.plan(provider, model)
+        except ModelUnavailable as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(503, "根因类别目录不可用") from exc
         raw = bytearray()
         async for chunk in request.stream():
             raw.extend(chunk)
@@ -65,7 +74,7 @@ def create(data=DATA,config=None):
             rows = await run_in_threadpool(parse,raw)
         except ValueError:
             raise HTTPException(422,"请上传 1 到 500 行 UTF-8 JSONL")
-        return {"id":await run_in_threadpool(store.create,name,file,level,rows)}
+        return {"id":await run_in_threadpool(store.create,name,file,level,rows,selection)}
 
     @app.get("/api/batches/{bid}")
     def detail(bid:str):
@@ -87,8 +96,14 @@ def create(data=DATA,config=None):
     @app.get("/api/batches/{bid}/export")
     def export(bid:str):
         batch = detail(bid)
-        return Response("".join(json.dumps(dict(x,batch=bid,level=batch["level"]),ensure_ascii=False)+"\n"
-                                for x in batch["items"]),media_type="application/x-ndjson",
+        lines = []
+        for item in batch["items"]:
+            row = dict(item, batch=bid, level=batch["level"])
+            result = item["result"] or {}
+            if "provider" in result and "model" in result:
+                row.update(provider=result["provider"], model=result["model"])
+            lines.append(json.dumps(row, ensure_ascii=False) + "\n")
+        return Response("".join(lines), media_type="application/x-ndjson",
                         headers={"Content-Disposition":'attachment; filename="diagnose-results.jsonl"'})
 
     app.mount("/",StaticFiles(directory=ROOT/"web",html=True))

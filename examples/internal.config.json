@@ -1,21 +1,16 @@
 {
   "preparation": "prepare.py",
-  "model": "internal-model",
-  "provider": {
-    "api": "openai-completions",
-    "apiKeyEnv": "INTERNAL_MODEL_KEY",
-    "baseURL": "https://model.example.invalid/v1",
-    "retryPolicy": {
-      "mode": "normal",
-      "maxRetries": 2
-    },
-    "models": [
-      {
-        "id": "internal-model",
-        "name": "Internal",
-        "contextWindow": 64000
-      }
-    ]
+  "displayName": "系统中控RSI主agent",
+  "defaultModel": {"provider": "internal-gateway", "model": "internal-model"},
+  "providers": {
+    "internal-gateway": {
+      "displayName": "内部网关",
+      "api": "openai-completions",
+      "apiKeyEnv": "INTERNAL_MODEL_KEY",
+      "baseURL": "https://model.example.invalid/v1",
+      "retryPolicy": {"mode": "normal", "maxRetries": 2},
+      "models": [{"id": "internal-model", "name": "Internal", "contextWindow": 64000}]
+    }
   },
   "skills": [
     "skills"

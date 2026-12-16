@@ -21,8 +21,9 @@ def parse(raw):
             if type(row.get("id")) not in (str,int):
                 raise ValueError()
             row["id"] = str(row["id"])
-            if row["id"] in ids or not all(isinstance(row.get(k),str) and row[k].strip()
-                                           for k in ("id","query","verdict")):
+            verdict = row.get("verdict")
+            if (row["id"] in ids or not all(isinstance(row.get(k),str) and row[k].strip() for k in ("id","query"))
+                    or not ((isinstance(verdict, str) and verdict.strip()) or isinstance(verdict, dict) and verdict)):
                 raise ValueError()
             ids.add(row["id"])
             rows.append((line,json.dumps(row),"pending"))
@@ -31,6 +32,10 @@ def parse(raw):
     if not 1<=len(rows)<=500:
         raise ValueError("row count")
     return rows
+
+
+def verdict_text(value):
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
 
 
 class Store:
@@ -46,8 +51,14 @@ class Store:
               batch TEXT,line INTEGER,raw TEXT,state TEXT,result TEXT,PRIMARY KEY(batch,line));
             CREATE INDEX IF NOT EXISTS queue ON samples(state);
             CREATE TABLE IF NOT EXISTS attempts(batch TEXT,line INTEGER,state TEXT,result TEXT);
-            UPDATE samples SET state='interrupted' WHERE state='running';
             """)
+            if "selection" not in {column["name"] for column in db.execute("PRAGMA table_info(batches)")}:
+                db.execute("ALTER TABLE batches ADD COLUMN selection TEXT")
+            for sample in db.execute("SELECT rowid,result FROM samples WHERE state='running'").fetchall():
+                result = json.loads(sample["result"] or "{}")
+                accepted = result.pop("acceptedStatus", None)
+                state = accepted if accepted in GOOD and result.get("report") else "interrupted"
+                db.execute("UPDATE samples SET state=?,result=? WHERE rowid=?", (state, json.dumps(result), sample["rowid"]))
 
     @contextmanager
     def tx(self,write=False):
@@ -61,22 +72,27 @@ class Store:
         finally:
             con.close()
 
-    def create(self, name, file, level, rows):
+    def create(self, name, file, level, rows, selection=None):
         bid = uuid4().hex
         with self.tx(True) as db:
-            db.execute("INSERT INTO batches(id,name,file,level,time) VALUES(?,?,?,?,?)",
-                       (bid,name,file,level,datetime.now().isoformat(sep=" ",timespec="seconds")))
+            db.execute("INSERT INTO batches(id,name,file,level,time,selection) VALUES(?,?,?,?,?,?)",
+                       (bid,name,file,level,datetime.now().isoformat(sep=" ",timespec="seconds"),
+                        json.dumps(selection) if selection is not None else None))
             db.executemany("INSERT INTO samples(batch,line,raw,state) VALUES(?,?,?,?)",
                            [(bid,*r) for r in rows])
         return bid
 
-    def claim(self):
+    def claim(self, legacy_selection=None):
         with self.tx(True) as db:
-            job = db.execute("""SELECT s.rowid,s.*,b.level FROM samples s JOIN batches b
+            job = db.execute("""SELECT s.rowid,s.*,b.level,b.selection FROM samples s JOIN batches b
                 ON b.id=s.batch WHERE state='pending' AND NOT stopped ORDER BY s.rowid LIMIT 1""").fetchone()
             if job:
                 db.execute("UPDATE samples SET state='running' WHERE rowid=?",(job["rowid"],))
-                return dict(job)
+                job = dict(job)
+                if job["selection"] is None and legacy_selection is not None:
+                    job["selection"] = json.dumps(legacy_selection)
+                    db.execute("UPDATE batches SET selection=? WHERE id=?", (job["selection"], job["batch"]))
+                return job
 
     def save(self, job, result):
         with self.tx(True) as db:
@@ -112,7 +128,13 @@ class Store:
                 sum(state NOT IN ('pending','running','submitted','insufficient','invalid_row')) retryable
                 FROM batches b JOIN samples s ON s.batch=b.id
                 WHERE (? IS NULL OR b.id=?) GROUP BY b.id ORDER BY b.rowid DESC""",(bid,bid))
-            batches = [dict(r) for r in rows]
+            batches = []
+            for row in rows:
+                batch = dict(row)
+                selection = json.loads(batch.pop("selection") or "null")
+                if selection:
+                    batch.update(provider=selection["provider"], model=selection["model"])
+                batches.append(batch)
             if bid is None:
                 return batches
             if not batches:
@@ -122,8 +144,9 @@ class Store:
                 row = json.loads(s["raw"])
                 state = s["state"]
                 result = json.loads(s["result"] or "{}")
+                result.pop("acceptedStatus", None)
                 if state!="pending":
                     result.update(status=state,id=row["id"])
-                items.append(dict(id=row["id"],query=row["query"],verdict=row["verdict"],
+                items.append(dict(id=row["id"],query=row["query"],verdict=verdict_text(row["verdict"]),
                                   line=s["line"],running=state=="running",result=result or None))
             return dict(batches[0],items=items)

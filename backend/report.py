@@ -4,6 +4,7 @@ from jsonschema import Draft202012Validator
 from .settings import ROOT, read
 
 validator = Draft202012Validator(read(ROOT/"diagnosis/schemas/report.json"))
+validator_v2 = Draft202012Validator(read(ROOT/"diagnosis/schemas/report-v2.json"))
 
 
 def observation(event, snapshot, history):
@@ -11,10 +12,13 @@ def observation(event, snapshot, history):
     entry = {k:event[k] for k in ("tool","callId","kind","step")}
     entry["check"] = event["args"]
     result = event.get("observation")
-    if not result or event.get("error"):
-        skill = entry["tool"] == "skill" and not event.get("error")
-        result = {"status":"loaded" if skill else "unavailable",
-                  "reason":"技能已加载" if skill else "工具失败或未提供可展示观测"}
+    if event.get("error"):
+        result = {"status":"error", "reason":"工具调用失败"}
+    elif not result:
+        messages = {"skill":"技能已加载", "read_skill_resource":"技能资料已读取"}
+        message = messages.get(entry["tool"])
+        result = {"status":"loaded" if message else "unavailable",
+                  "reason":message or "工具未提供可展示观测"}
     elif result.get("snapshot") != snapshot:
         result = {"status":"unavailable","reason":"快照不一致或缺少来源"}
     elif result.get("status") != "ok":
@@ -34,16 +38,21 @@ def observation(event, snapshot, history):
 
 
 def validate(report, history, snapshot):
-    if not validator.is_valid(report):
-        raise ValueError("schema")
+    schema = validator_v2 if isinstance(report, dict) and report.get("version") == 2 else validator
+    invalid = next(schema.iter_errors(report), None)
+    if invalid is not None:
+        field = ".".join(map(str, invalid.absolute_path)) or "report"
+        raise ValueError(f"{field} 不符合报告格式（{invalid.validator}）")
     refs = {h["result"]["id"] for h in history if h["kind"]=="execution"
             and h["result"].get("status")=="ok" and h["result"].get("snapshot")==snapshot
             and h["result"].get("id")}
     nodes = {f["id"]:f for f in report["findings"]}
     if len(nodes) != len(report["findings"]):
         raise ValueError("duplicate finding")
-    if any(not set(f["evidence"]) <= refs for f in nodes.values()):
-        raise ValueError("invalid reference")
+    for f in nodes.values():
+        missing = set(f["evidence"]) - refs
+        if missing:
+            raise ValueError(f"发现 {f['id']} 引用了本轮不可用的证据 {min(missing)}")
     graph = {k:set() for k in nodes}
     for link in report["links"]:
         a,b = link["from"],link["to"]
@@ -60,3 +69,29 @@ def validate(report, history, snapshot):
     if not report["roots"] and not report["gaps"]:
         raise ValueError("missing gap")
     return "submitted" if report["roots"] else "insufficient"
+
+
+def accept(report, history, snapshot, catalog):
+    if not isinstance(report, dict) or report.get("version") != 2:
+        raise ValueError("请按 version 2 提交报告")
+    status = validate(report, history, snapshot)
+    categories = report.get("rootCategories", [])
+    if catalog is None:
+        if categories:
+            raise ValueError("本批次未配置根因类别目录")
+        return status, report
+    roots = set(report["roots"])
+    assigned = {item["rootId"] for item in categories}
+    if assigned != roots or len(categories) != len(assigned):
+        raise ValueError("rootCategories 必须为每个根因提供且只提供一个类别条目")
+    names = {entry["id"]: entry["name"] for entry in catalog["categories"]}
+    for item in categories:
+        key = item["categoryId"]
+        if key is None:
+            if not item.get("reason", "").strip():
+                raise ValueError(f"请说明根因 {item['rootId']} 的类别待确认原因")
+        elif key not in names:
+            raise ValueError(f"类别 {key} 不在本批次的类别目录中")
+    return status, dict(report, categoryCatalogVersion=catalog["version"], rootCategories=[
+        dict(item, name=names.get(item["categoryId"])) for item in categories
+    ])

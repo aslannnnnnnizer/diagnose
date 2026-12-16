@@ -41,6 +41,10 @@ for (const [name,{m,dir}] of Object.entries(modules)) {
     decision = '修改'
     why = dir==='apps/cli' ? '用专用入口代替通用 CLI' : '收窄 profile，保留原生任务执行器'
   }
+  if (key==='llm-pi-ai') {
+    decision = '修改'
+    why = '复用原生模型适配器，增加 Chat Completions 请求体扩展'
+  }
   if (used.has(name)||decision==='隔离') {
     for (const leaf of ['src','LICENSE','LICENSE.md','NOTICE']) {
       if (fs.existsSync(path.join(root,dir,leaf))) copy(dir+'/'+leaf)

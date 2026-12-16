@@ -9,5 +9,14 @@ path = Path(sys.argv[1])
 sys.path.insert(0,str(path.parent))
 with contextlib.redirect_stdout(sys.stderr):
     module = importlib.import_module(path.stem)
-    result = module.prepare(json.load(sys.stdin))
+    row = json.load(sys.stdin)
+    presenter = getattr(module, "present_verdict", None)
+    try:
+        verdict_view = presenter(row) if presenter else None
+        json.dumps(verdict_view, allow_nan=False).encode("utf8")
+    except Exception:
+        verdict_view = None
+    result = module.prepare(row)
+    if isinstance(result, dict) and verdict_view is not None:
+        result = dict(result, verdictView=verdict_view)
 print(json.dumps(result,allow_nan=False))

@@ -23,7 +23,7 @@ def summary(messages):
             if isinstance(text,list):
                 text = text[0]["text"]
             if '"locator"' in text:
-                d = json.loads(text)
+                d = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
                 d["value"].pop("padding",None)
                 state[d["locator"].split(".")[-1]] = d
     return "DEMO_STATE="+json.dumps(state)
@@ -38,7 +38,7 @@ def decide(payload):
         return "本次压缩后按证据编号继续。"+summary(messages)
     checkpoint = restored(messages)
     assert "skill" in tools and "mcp__trace__read" in tools, tools
-    assert set(tools) <= {"skill", "mcp__trace__read", "mcp__kb__read",
+    assert set(tools) <= {"skill", "read_skill_resource", "record_judgment", "submit_report", "mcp__trace__read", "mcp__kb__read",
                           "list_mcp_resource_templates","list_mcp_resources","read_mcp_resource"}, tools
     if not previous and not checkpoint:
         return [("skill", {"name": "device-check"})]
@@ -58,7 +58,8 @@ def decide(payload):
 
     if not evidence:
         return [read("action", "实际指令是否调节音量？", "核对服务选择", "复核判词与执行差异"),
-                read("note", "是否同时出现低电量告警？", "单独记录", "排除告警")]
+                read("note", "是否同时出现低电量告警？", "单独记录", "排除告警"),
+                ("read_skill_resource", dict(skill="device-check", path="references/routing.md"))]
     called = evidence["action"]["value"]["called"]
     wrong = called == "volume"
     if wrong and "service" not in evidence:
@@ -90,10 +91,16 @@ def decide(payload):
         gaps.append("日志记录为亮度操作，与判词冲突，缺少端侧反馈")
     if evidence.get("note",{}).get("value",{}).get("battery") == "low":
         finding("note", "低电量告警", "正常", "低电量，与问题的关系未知", "uncertain")
-    return dict(version=1, phenomenon="请求调亮屏幕，反馈音量增加",
+    report = dict(version=2, phenomenon="请求调亮屏幕，反馈音量增加",
                 summary="已回查调用方和实际指令" if wrong else "判词与执行记录冲突",
                 findings=findings, links=links, roots=roots, gaps=gaps,
                 suggestions=["复核意图分类"] if routed and roots else ["补查端侧反馈或工具映射"])
+    if any("本批次根因类别目录" in str(message.get("content")) for message in messages if message["role"] in ("system", "developer")):
+        report["rootCategories"] = [dict(rootId=root, categoryId="routing" if root=="intent" else "execution")
+                                    for root in roots]
+    judgment = dict(text="实际指令与请求不符，需依据上游决策解释" if wrong else "执行指令符合请求，缺少端侧反馈",
+                    evidenceIds=[evidence["action"]["id"]])
+    return [("record_judgment", judgment), ("submit_report", dict(report=report))]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -118,7 +125,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         for d, finish in [(delta,None), ({}, "tool_calls" if is_call else "stop")]:
             chunk = dict(id="chatcmpl-demo", object="chat.completion.chunk", created=int(time.time()),
-                         model="demo", choices=[dict(index=0, delta=d, finish_reason=finish)])
+                         model=payload["model"], choices=[dict(index=0, delta=d, finish_reason=finish)])
             if finish:
                 chunk["usage"] = dict(prompt_tokens=320,completion_tokens=80,total_tokens=400)
             self.wfile.write(("data: "+json.dumps(chunk)+"\n\n").encode())

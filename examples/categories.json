@@ -1,0 +1,6 @@
+{
+  "categories": [
+    {"id": "routing", "name": "分发错误", "description": "合成示例中的上游选择错误"},
+    {"id": "execution", "name": "执行错误", "description": "合成示例中的指令调用错误"}
+  ]
+}

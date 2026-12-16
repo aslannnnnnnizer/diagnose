@@ -1,14 +1,22 @@
-# 内部接入指南 v1
+# 内部接入指南 v2
 
 复制 [internal.config.json](../examples/internal.config.json) 到独立内部目录，设置环境变量 DIAGNOSE_CONFIG 为配置文件绝对路径。内部资源路径相对配置文件解析，模型密钥由服务环境传入。保持 DIAGNOSE_DATA 与演示数据目录分开。只有未指定配置时才使用合成服务。
 
 ## 1　数据准备
 
-输入每行一个 JSON 对象，id 为非空字符串或整数，query 和 verdict 为非空字符串。现网问题描述可放在 verdict 中。还可以传递 dm_log_path、dm_log_url 及内部字段。[合成示例](../examples/samples.jsonl) 只识别合成引用，不访问实际文件或 URL。
+输入每行一个 JSON 对象，`id` 为非空字符串或整数，`query` 为非空字符串，`verdict` 为非空字符串或原始判词对象。现网问题描述可放在 `verdict` 中。还可以传递 `dm_log_path`、`dm_log_url` 及内部字段。[合成示例](../examples/samples.jsonl) 只识别合成引用。
 
 复制 [prepare_template.py](../examples/prepare_template.py) 为 prepare.py，按本地规则实现所引用的内部函数。配置 preparation 指向该模块。后端用同一 Python 解释器启动独立进程，调用 `prepare(row)`。脚本需使用普通 Python 模块名，依赖由内部安装。优先验证同机路径，不可用时以内部脚本下载 URL，校验关联关系和日志结构，生成不可变快照。对上传内容实施目录范围、目标地址、重定向、超时、体积与关联校验。
 
 成功返回 `{"snapshot":"batch17.case23.rev4","context":"必要的安全背景"}`。snapshot 最长 256 个 ASCII 字符，可用字母、数字及点、横线、下划线、冒号。需稳定标识本次日志及解析版本。不要携带密钥、原始路径或整条日志。失败返回 `{"error":"mismatch"}`，可选 not_found、download_failed、invalid_log、mismatch。其他异常统一记为准备失败。
+
+准备模块可附加 `present_verdict(row)`。按判词内容识别评测模板，来源标记可以省略。函数返回下列结构之一，人工或未知内容返回 `None`。框架保留原始判词和换行，支持在结构化展示下展开原文。评分及引用用于评测展示，归因报告使用执行工具提供的证据编号。参考 [合成转换函数](../examples/prepare.py)。
+
+```json
+{"kind":"decision","passed":false,"items":[{"label":"整项任务","reason":"预期结果缺失"}]}
+{"kind":"scores","items":[{"label":"完成度","score":2,"maxScore":5,"reason":"结果不完整","references":["评测片段 1"]}]}
+{"kind":"checks","passed":false,"items":[{"label":"目标匹配","passed":false}]}
+```
 
 ## 2　MCP 与观测
 
@@ -29,7 +37,13 @@ id 在调查内唯一，建议加运行标识前缀。locator 是解析器能还
 
 skills 列表放受信任的技能根目录，子目录提供带 name、description 的 SKILL.md，见 [示例](../examples/skills/device-check/SKILL.md)。默认不扫描用户目录。业务背景、错误类型定义等通过 prompts 文件追加，专项技能通过 deep.skills 加入。无知识库时删除 deep.servers 里的示例配置。
 
-provider 直接交给原生 llm-pi-ai。配置兼容 API 类型、明确的 baseURL、apiKeyEnv 和 models，model 必须匹配模型 ID。模板以 OpenAI Chat Completions 为例，要求支持流式工具调用。将 INTERNAL_MODEL_KEY 设为实际凭据。只给受信任服务配置必要的 passEnv。检查上下文窗口、保留输出和 headroomTokens 的和是否合理。内部配置的 compaction、pruner 可覆盖原生策略。
+模型加载已配置的 Skill 后，可使用 `read_skill_resource` 按 Skill 名及相对路径读取它的 `.md` 或 `.txt` 资料。每个文件最多 1 MiB，读取结果按字符偏移分页。资料必须位于该 Skill 目录下。主文档可列出参考路径，譬如 `references/routing.md`。运行记录保存读取路径和状态，资料作为业务规则进入上下文。
+
+`providers` 是命名连接表，`defaultModel` 用 `provider` 和 `model` 指定默认值。每份连接明确列出 `models` 和服务端凭据环境变量 `apiKeyEnv`。配置键与 DSH 内置目录相同（例如 `openai`）时，可以继承原生端点和协议。自定义连接应明确配置 `api` 和 `baseURL`，现有 `openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai` 按实际端点选择。模型须支持流式工具调用。通过模板中的 `displayName` 设置部署显示名。
+
+Chat Completions 连接可用 `requestBodyExtras` 追加请求体字段。例如 `{"enable_thinking":false}` 发送顶层键，`{"extra_body":{"enable_thinking":false}}` 发送嵌套对象。采用网关实际需要的结构。框架保留模型、消息、工具和流式参数的控制权。密钥由服务环境提供，内部 `compaction` 和 `pruner` 可覆盖原生策略。
+
+类别目录可用 `categoryCatalog` 指向部署侧 JSON，格式见 [合成目录](../examples/categories.json)。创建批次时保存当时的目录及其内容版本，旧结果使用保存的类别名称。模型通过 `submit_report` 提交 [新版报告](../diagnosis/schemas/report-v2.json)，通过 `record_judgment` 保存阶段判断及关联的证据编号。
 
 ## 4　日志解析器
 
@@ -39,8 +53,16 @@ viewer 设为内部页面的固定 HTTP(S) URL，建议独立来源。参考 [vi
 {"type":"diagnose.open","version":1,"sampleId":"case-1","snapshot":"batch17.case23.rev4","locator":"$.device.intent"}
 ```
 
-点击 DM 日志时 locator 为 null。解析器自行鉴权、读取快照和跳转字段。未配置时仅显示已保存片段。
+直接打开「trace视图」或点击 DM 日志时 `locator` 为 `null`。从证据弹窗跳入时使用证据的准确字段位置。解析器自行鉴权、读取快照、定位字段并反馈是否精确命中。内部解析器的配置和该消息协议可沿用。
 
 ## 5　联调顺序
 
 先用 demo.json 的合成工具和本地端点运行自动测试。再用内部模型配合合成准备模块、MCP 与技能单独验证 Provider，随后依次替换准备模块和 Trace 服务，核对证据是否可回查，最后加入知识库和解析页。固定内部配置版本、框架提交及快照做新旧版对照。
+
+## 6　从 v1 迁移
+
+停服备份数据目录后启动新版。SQLite 自动加入批次选择字段，已有报告继续按原版本读取。仍可使用旧 `provider` 和 `model` 配置，新版本会将它们用作默认连接。旧批次首次重新执行时按当前默认连接绑定，之后沿用已保存的选择。新批次重试时若连接定义已变更，需要恢复原定义或另建批次。服务端环境变量中的密钥可以独立轮换。
+
+批次配置用于调度。样本进入调查后，`result.provider` 和 `result.model` 记录本次调查使用的连接和模型。JSONL 导出的行级 `provider` 和 `model` 取自该行结果，无法确定来源的历史记录省略这两个字段。
+
+如内部业务提示仍要求模型输出一段自由文本 JSON，应同步迁移为调用 `submit_report`。原有准备模块仍可使用，判词展示函数和类别目录按业务需要接入。旧报告原样回看，新增类别、阶段判断和裁剪标记以实际记录为准。

@@ -30,17 +30,17 @@ Web 和服务同源。所有 POST 需要 X-Diagnose 请求头，值为 1，用�
 
 | 接口 | 行为 |
 | --- | --- |
-| GET /api/config | 获取模式、解析器和演示样本 |
-| POST /api/batches?level=basic&name=test&file=samples.jsonl | 请求体为原始 UTF-8 文件，最多 10 MiB 和 500 条非空行 |
+| GET /api/config | 获取模式、显示名称、解析器、可选模型和演示样本 |
+| POST /api/batches?level=basic&name=test&file=samples.jsonl | 请求体为原始 UTF-8 文件，最多 10 MiB 和 500 条非空行。可同时指定 `provider` 与 `model`，省略时使用部署默认值 |
 | GET /api/batches | 批次摘要，最新在前 |
 | GET /api/batches/{id} | 样本、事件、证据和报告 |
 | POST /api/batches/{id}/stop 或 retry | 停止或重试未完成样本 |
 | GET /api/batches/{id}/export | 导出当前全部行的 JSONL，未完成行也保留状态 |
 
-invalid_row / prepare_error 在业务调查前发生，检查关联和下载。worker_error 检查本地 Node、构建产物、启动依赖及 MCP 配置。model_error 检查 Provider 地址、凭据和流式工具协议。budget 与 timeout 分别为步数和时间耗尽。invalid_evidence / invalid_report 检查可展示观测和报告约定。interrupted / cancelled 分别表示服务中断、用户停止。insufficient 是有效的缺证报告，submitted 表示有根因的报告通过结构校验。
+invalid_row / prepare_error 在业务调查前发生，检查关联和下载。worker_error 检查本地 Node、构建产物、启动依赖及 MCP 配置。model_unavailable 检查所选连接的配置和凭据。model_error 检查 Provider 地址和流式工具协议。budget 与 timeout 分别为步数和时间耗尽。invalid_evidence / invalid_report 检查可展示观测和报告约定。interrupted / cancelled 分别表示服务中断、用户停止。insufficient 是有效的缺证报告，submitted 表示有根因的报告通过结构校验。
 
 ## 验收清单
 
 自动测试覆盖包清单、模型工具目录、技能与并行工具调用、长结果裁剪、上下文摘要、错误证据、错误图、成对样本和独立异常、证据缺失、判词冲突、预算与超时、取消、恢复、重试及导出。CI 在 Ubuntu 和 Windows 上执行同一套合成测试。
 
-人工验收可上传 examples/samples.jsonl 选择深入级，关闭页面后重新打开，检查三条结果、故障图、调查事件和证据。刷新应保留所选样本。配置示例 HTML 后核对点击 DM 日志、证据链接分别发送空定位和实际字段。重启服务后在批次记录中查看已完成结果。真实模型、内网认证、HTTP MCP、解析器实际跳转和定位质量由内部环境验收。
+人工验收可上传 examples/samples.jsonl 选择深入级，关闭页面后重新打开，检查三条结果、故障图、阶段判断和证据弹窗。刷新应保留所选样本。配置示例 HTML 后，核对直接打开 trace视图发送空位置，从证据弹窗进入时发送实际字段。重启服务后在批次记录中查看已完成结果。真实模型、内网认证、HTTP MCP、解析器实际跳转和定位质量由内部环境验收。

@@ -1,5 +1,6 @@
 {
   "preparation": "prepare.py",
+  "categoryCatalog": "categories.json",
   "model": "demo",
   "provider": {
     "api": "openai-completions",

@@ -1,16 +1,21 @@
 import json
+import sqlite3
+import threading
 import time
 import sys
 from pathlib import Path
 from uuid import uuid4
 from copy import deepcopy
+from http.server import ThreadingHTTPServer
 import pytest
 from fastapi.testclient import TestClient
 from backend.app import create
-from backend.settings import ROOT,Settings
+from backend.settings import ROOT, ModelUnavailable, Settings, connection_revision
 from backend.worker import run,process_lines,End
 from backend.storage import Store,parse
-from backend.report import validate,observation
+from backend.report import accept,validate,observation
+from backend.verdict import presentation
+from examples import model as model_fixture, prepare as demo_prepare
 from examples.model import start
 
 
@@ -46,16 +51,22 @@ def test_native_session_and_tools(chain,model):
     assert chain["report"]["roots"]==["intent"]
     assert len(chain["report"]["links"])==2
     assert chain["history"][0]["result"]["status"]=="loaded"
-    assert [e["step"] for e in chain["history"]]==[1,2,2,3,4]
+    assert [e["step"] for e in chain["history"]]==[1,2,2,2,3,4]
     assert "问题样本归因调查员" in str(model.record[0])
     assert "device-check" in str(model.record[0])
     assert all("kb__" not in str(r["tools"]) for r in model.record[:5])
+    assert chain["report"]["rootCategories"][0]["name"]=="分发错误"
+    assert chain["judgments"][0]["callIds"]==[chain["history"][1]["callId"]]
+    assert chain["history"][3]["result"]["status"]=="loaded"
 
 
 @pytest.mark.parametrize("defect",["unknown","snapshot","history","cycle","root","impact","edge","missing"])
 def test_reject_unsupported(chain,defect):
     r = deepcopy(chain)
     p=r["report"]
+    p.pop("categoryCatalogVersion", None)
+    for category in p.get("rootCategories", []):
+        category.pop("name", None)
     if defect=="unknown":
         p["findings"][0]["evidence"]=["fake"]
     if defect=="snapshot":
@@ -104,6 +115,10 @@ def test_pressure(tmp_path,model,phase):
     proof=result["history"][1]["result"]
     assert len(proof["value"]["padding"])==270000 and not proof["truncated"]
     assert proof["id"] in result["report"]["findings"][0]["evidence"]
+    if phase == "compaction/prune":
+        cut = next(event for event in result["events"] if event["phase"]=="context_pruned"
+                   and event["callId"]==result["history"][1]["callId"])
+        assert cut["seq"] > 0 and cut["time"] > 0 and cut["step"] >= result["history"][1]["step"]
     sessions = (tmp_path/result["run"]/"sessions").resolve()
     if sys.platform == "win32":
         sessions = Path("\\\\?\\"+str(sessions))
@@ -137,6 +152,7 @@ def test_batch_persistence(tmp_path):
         assert [r["status"] for r in results]==["submitted","submitted","insufficient","prepare_error","invalid_row"]
         assert b["preparation"]==2 and b["failed"]==2
         assert results[0]["report"]["roots"]==["intent"] and results[1]["report"]["roots"]==["action"]
+        assert [r["verdictView"]["kind"] for r in results[:3]]==["decision","scores","checks"]
         assert not results[2]["report"]["roots"] and results[2]["report"]["gaps"]
         assert len({r["session"] for r in results[:3]})==3
         for r in results[:3]:
@@ -206,6 +222,7 @@ def test_external_config(tmp_path,model,monkeypatch):
     cfg=json.loads((ROOT/"examples/demo.json").read_text("utf8"))
     cfg["provider"]["baseURL"]=f"http://127.0.0.1:{model.server_port}/v1"
     cfg["preparation"]=str(ROOT/"examples/prepare.py")
+    cfg["categoryCatalog"]=str(ROOT/"examples/categories.json")
     cfg["servers"][0]["args"]=[str(ROOT/"examples/mcp.py")]
     cfg["skills"]=[str(ROOT/"examples/skills")]
     cfg["viewer"]="https://viewer.invalid/embed"
@@ -220,3 +237,234 @@ def test_external_config(tmp_path,model,monkeypatch):
     assert result["status"]=="submitted"
     assert "INTERNAL_TEST_ONLY" in str(model.record[-1])
     assert "test-only" not in (tmp_path/"internal/run.json").read_text("utf8")
+
+
+def test_report_correction_and_budget(tmp_path, model, monkeypatch):
+    original = model_fixture.decide
+
+    def reject_first(payload):
+        result = original(payload)
+        if isinstance(result, list) and any(tool == "submit_report" for tool, _ in result):
+            if not any("unknown-proof" in str(message.get("content")) for message in payload["messages"] if message["role"]=="tool"):
+                report = next(args["report"] for name, args in result if name == "submit_report")
+                report["findings"][0]["evidence"] = ["unknown-proof"]
+            else:
+                result = [(tool, args) for tool, args in result if tool != "record_judgment"]
+        return result
+
+    monkeypatch.setattr(model_fixture, "decide", reject_first)
+    repaired = investigate(tmp_path, model, 1)
+    assert repaired["status"]=="submitted" and len(repaired["corrections"])==1
+    assert "unknown-proof" in repaired["corrections"][0] and len(repaired["judgments"])==1
+    assert len(repaired["history"])==6
+    exhausted = investigate(tmp_path, model, 1, steps=5)
+    assert exhausted["status"]=="budget" and exhausted["corrections"] and exhausted["judgments"] and exhausted["history"]
+    assert "report" not in exhausted
+
+    def text_only(payload):
+        result = original(payload)
+        if isinstance(result, list) and any(tool == "submit_report" for tool, _ in result):
+            return "这是我的最终报告"
+        return result
+
+    monkeypatch.setattr(model_fixture, "decide", text_only)
+    unsubmitted = investigate(tmp_path, model, 1)
+    assert unsubmitted["status"]=="invalid_report" and unsubmitted["history"] and unsubmitted["corrections"]
+
+
+def test_batch_connections_and_catalog_pinning(tmp_path, model, monkeypatch):
+    settings = Settings()
+    cfg = deepcopy(settings.cfg)
+    provider = cfg.pop("provider")
+    cfg.pop("model")
+    cfg.update(providers={}, preparation=str(ROOT/"examples/prepare.py"), skills=[str(ROOT/"examples/skills")])
+    cfg["servers"][0]["args"] = [str(ROOT/"examples/mcp.py")]
+    cfg["defaultModel"] = {"provider":"first", "model":"first-model"}
+    for name, extra in (("first", {"enable_thinking":False}), ("second", {"extra_body":{"enable_thinking":False}})):
+        cfg["providers"][name] = dict(provider, baseURL=f"http://127.0.0.1:{model.server_port}/v1",
+                                      models=[dict(provider["models"][0],id=f"{name}-model")], requestBodyExtras=extra)
+    monkeypatch.setenv("EXAMPLE_KEY", "synthetic-secret")
+    config = tmp_path/"config.json"
+    config.write_text(json.dumps(cfg), encoding="utf8")
+    catalog = tmp_path/"categories.json"
+    catalog.write_text((ROOT/"examples/categories.json").read_text("utf8"), encoding="utf8")
+    app = create(tmp_path/"data", config)
+    headers = {"X-Diagnose":"1"}
+    original = model_fixture.decide
+    allow_submit = False
+
+    def controlled_submit(payload):
+        result = original(payload)
+        if not allow_submit and isinstance(result, list) and any(tool == "submit_report" for tool, _ in result):
+            return "模拟未提交"
+        return result
+
+    def completed(client, path):
+        for _ in range(300):
+            batch = client.get(path).json()
+            if batch["done"]==batch["total"]:
+                return batch
+            time.sleep(.1)
+        pytest.fail("batch did not finish")
+
+    monkeypatch.setattr(model_fixture, "decide", controlled_submit)
+    with TestClient(app) as client:
+        info = client.get("/api/config")
+        assert [p["id"] for p in info.json()["providers"]]==["first","second"]
+        assert "synthetic-secret" not in info.text and "baseURL" not in info.text
+        payload = json.dumps(case(1)).encode()
+        assert client.post("/api/batches?provider=second&model=first-model", headers=headers, content=payload).status_code==422
+        bid = client.post("/api/batches?provider=second&model=second-model", headers=headers, content=payload).json()["id"]
+        path = "/api/batches/" + bid
+        assert completed(client,path)["items"][0]["result"]["status"]=="invalid_report"
+        first_revision = settings.category_catalog()["version"]
+        changed = json.loads(catalog.read_text("utf8"))
+        changed["categories"][0]["name"] = "更新后的分发类别"
+        catalog.write_text(json.dumps(changed), encoding="utf8")
+        allow_submit = True
+        client.post(path+"/retry", headers=headers).raise_for_status()
+        b = completed(client,path)
+        assert (b["provider"], b["model"])==("second","second-model")
+        report = b["items"][0]["result"]["report"]
+        assert report["categoryCatalogVersion"]==first_revision and report["rootCategories"][0]["name"]=="分发错误"
+        rows = client.get(path+"/export").text
+        assert json.loads(rows)["model"]=="second-model"
+        assert "synthetic-secret" not in rows and "baseURL" not in rows
+        bid = client.post("/api/batches", headers=headers, content=payload).json()["id"]
+        b = completed(client,"/api/batches/"+bid)
+        assert b["items"][0]["result"]["report"]["rootCategories"][0]["name"]=="更新后的分发类别"
+    assert any(record.get("extra_body")=={"enable_thinking":False} for record in model.record if record["model"]=="second-model")
+    assert any(record.get("enable_thinking") is False for record in model.record if record["model"]=="first-model")
+
+
+def test_builtin_responses_connection_roundtrips_native_tools(tmp_path, monkeypatch):
+    class ResponsesHandler(model_fixture.Handler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.server.record.append((self.path, request))
+            messages = []
+            for item in request["input"]:
+                if item.get("type") == "function_call_output":
+                    messages.append(dict(role="tool", content=item["output"]))
+                elif "role" in item:
+                    messages.append(dict(role=item["role"], content=item["content"]))
+            if request.get("instructions"):
+                messages.insert(0, dict(role="system", content=request["instructions"]))
+            actions = model_fixture.decide(dict(messages=messages, tools=[dict(function=tool) for tool in request["tools"]]))
+            assert isinstance(actions, list)
+            rid = "resp_"+uuid4().hex
+            items = [dict(type="function_call",id="fc_"+uuid4().hex,call_id="call_"+uuid4().hex,
+                          name=name,arguments=json.dumps(args,ensure_ascii=False),status="completed")
+                     for name,args in actions]
+            events = [dict(type="response.created",response=dict(id=rid))]
+            for index, item in enumerate(items):
+                events += [dict(type="response.output_item.added",output_index=index,item=dict(item,arguments="")),
+                           dict(type="response.output_item.done",output_index=index,item=item)]
+            events.append(dict(type="response.completed",response=dict(id=rid,status="completed",output=items,
+                usage=dict(input_tokens=320,output_tokens=80,total_tokens=400))))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for event in events:
+                self.wfile.write((f"event: {event['type']}\ndata: "+json.dumps(event)+"\n\n").encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1",0), ResponsesHandler)
+    server.record = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        result = investigate(tmp_path, None, 1,
+            providers={"openai":dict(apiKeyEnv="KEY", baseURL=f"http://127.0.0.1:{server.server_port}/v1",
+                                     models=[dict(id="gpt-4.1", contextWindow=64000)])},
+            defaultModel=dict(provider="openai",model="gpt-4.1"))
+        assert result["status"]=="submitted" and result["report"]["roots"]==["intent"]
+        assert all(path=="/v1/responses" for path,_ in server.record)
+        assert any(item.get("type")=="function_call_output" for _, req in server.record for item in req["input"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_legacy_database_migrates_without_inventing_historical_model(tmp_path):
+    with sqlite3.connect(tmp_path/"diagnose.sqlite") as db:
+        db.executescript("""
+            CREATE TABLE batches (id TEXT PRIMARY KEY,name TEXT,file TEXT,level TEXT,time TEXT,stopped INTEGER DEFAULT 0);
+            CREATE TABLE samples (batch TEXT,line INTEGER,raw TEXT,state TEXT,result TEXT,PRIMARY KEY(batch,line));
+            INSERT INTO batches(id,name,file,level,time) VALUES('old','old','old.jsonl','basic','then');
+        """)
+        db.execute("INSERT INTO samples VALUES(?,?,?,?,?)", ("old", 1, json.dumps(case(1)), "submitted", '{"report":{"version":1}}'))
+        db.execute("INSERT INTO samples VALUES(?,?,?,?,?)", ("old", 2, json.dumps(case(2)), "interrupted", None))
+    store = Store(tmp_path)
+    assert "provider" not in store.batches("old")
+    assert store.batches("old")["items"][0]["result"]["report"] == {"version":1}
+    with TestClient(create(tmp_path)) as client:
+        path = "/api/batches/old"
+        client.post(path + "/retry", headers={"X-Diagnose": "1"}).raise_for_status()
+        for _ in range(300):
+            batch = client.get(path).json()
+            if batch["done"] == 2:
+                break
+            time.sleep(.1)
+        assert batch["model"] == "demo"
+        old, retried = map(json.loads, client.get(path + "/export").text.splitlines())
+        assert old["result"]["report"] == {"version": 1}
+        assert "model" not in old and "provider" not in old
+        assert retried["result"]["status"] == "submitted"
+        assert retried["model"] == retried["result"]["model"] == "demo"
+        assert retried["provider"] == retried["result"]["provider"] == "internal"
+
+
+def test_demo_port_changes_and_external_connection_pinning(tmp_path, monkeypatch):
+    settings = Settings()
+    profile = settings.cfg["provider"]
+    profile["baseURL"] = "http://127.0.0.1:51001/v1"
+    pinned = settings.plan()
+    legacy = dict(pinned, revision=connection_revision(profile, "demo"))
+    profile["baseURL"] = "http://127.0.0.1:51002/v1"
+    assert settings.plan() == pinned
+    for selection in (pinned, legacy):
+        assert settings.connection(selection)[0]["baseURL"] == profile["baseURL"]
+    profile["requestBodyExtras"] = {"enable_thinking": False}
+    with pytest.raises(ModelUnavailable):
+        settings.connection(pinned)
+
+    config = tmp_path / "external.json"
+    settings.cfg.pop("categoryCatalog")
+    config.write_text(json.dumps(settings.cfg), encoding="utf8")
+    monkeypatch.setenv("EXAMPLE_KEY", "synthetic")
+    external = Settings(config)
+    pinned = external.plan()
+    external.cfg["provider"]["baseURL"] = "http://127.0.0.1:51003/v1"
+    with pytest.raises(ModelUnavailable):
+        external.connection(pinned)
+
+
+def test_presentation_matches_content_and_keeps_original():
+    samples = [json.loads(line) for line in (ROOT/"examples/samples.jsonl").read_text("utf8").splitlines()]
+    assert [presentation(demo_prepare.present_verdict(row))["kind"] for row in samples]==["decision","scores","checks"]
+    raw = '[标签/子类] 人工说明\n第二条（置信度 4）'
+    sample = dict(case(1), verdict=raw)
+    assert demo_prepare.present_verdict(sample) is None
+    assert json.loads(parse(json.dumps(sample).encode())[0][1])["verdict"]==raw
+    assert presentation({"kind":"scores","items":[{"label":"x","score":5,"maxScore":4}]}) is None
+
+
+def test_category_unknown_and_skill_boundary(tmp_path, model, monkeypatch, chain):
+    report = deepcopy(chain["report"])
+    report.pop("categoryCatalogVersion")
+    report["rootCategories"] = [{"rootId":"intent","categoryId":None}]
+    with pytest.raises(ValueError, match="类别待确认"):
+        accept(report,chain["history"],chain["snapshot"],Settings().category_catalog())
+    report["rootCategories"][0]["reason"] = "缺少可区分依据"
+    assert accept(report,chain["history"],chain["snapshot"],Settings().category_catalog())[0]=="submitted"
+    original = model_fixture.decide
+
+    def invalid_path(payload):
+        result = original(payload)
+        if isinstance(result,list):
+            result = [(tool, dict(args,path="../execution.md") if tool=="read_skill_resource" else args) for tool,args in result]
+        return result
+
+    monkeypatch.setattr(model_fixture,"decide",invalid_path)
+    attempt = investigate(tmp_path,model,1)
+    entry = next(h for h in attempt["history"] if h["tool"]=="read_skill_resource")
+    assert attempt["status"]=="submitted" and entry["result"]["status"]=="error"

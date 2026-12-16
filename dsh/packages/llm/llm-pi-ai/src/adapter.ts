@@ -520,6 +520,9 @@ export class PiAiAdapter extends LlmAdapter {
       let lastResponse: ProviderResponse | undefined
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
+        ...model.api === 'openai-completions' && profile.requestBodyExtras !== undefined ? {
+          onPayload: (payload: unknown) => ({ ...(payload as object), ...profile.requestBodyExtras }),
+        } : {},
         onResponse: (response) => { lastResponse = response },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },

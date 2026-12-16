@@ -17,8 +17,8 @@ ctx.provide('appExit', (code:number) => finished.resolve(code))
 ctx.baseUrl = pathToFileURL(process.cwd()).href+'/'
 const config = {
   'system-prompt': { personaPrefix: settings.prompt },
-  'agent-default-model': { provider:'internal', model:settings.model },
-  'llm-pi-ai': {providers:{internal:settings.provider}},
+  'agent-default-model': { provider:settings.providerId, model:settings.model },
+  'llm-pi-ai': {providers:{[settings.providerId]:settings.provider}},
   'session-persistence-jsonl':{root:resolve('sessions')},
   'storage-json':{root:resolve('storage')},
   'storage-domain':{backend:'json'},
