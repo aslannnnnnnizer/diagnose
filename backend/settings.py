@@ -62,6 +62,8 @@ class Settings:
         self.display_name = self.cfg.get("displayName", "Diagnose")
         if not isinstance(self.display_name, str) or not self.display_name.strip() or len(self.display_name) > 120:
             raise ValueError("invalid displayName")
+        if self.cfg.get("investigationDeclarations", "off") not in ("off", "observe", "enforce"):
+            raise ValueError("investigationDeclarations must be off, observe or enforce")
         for name in self.cfg.get("passEnv", []):
             self.env[name] = os.environ[name]
         if not isinstance(self.providers, dict) or not self.providers:
@@ -175,15 +177,18 @@ class Settings:
                 server.setdefault("headers",{}).update({"X-Diagnose-Snapshot":snapshot,"X-Diagnose-Run":run})
             else:
                 raise ValueError("unknown transport")
-        schema = read(ROOT/"diagnosis/schemas/report-v2.json")
+        schema = read(ROOT/"diagnosis/schemas/report-v3.json")
+        declarations = cfg.get("investigationDeclarations", "off")
         prompt = (ROOT/"diagnosis/prompts/task.md").read_text("utf8")
+        if declarations != "off":
+            prompt += "\n"+(ROOT/"diagnosis/prompts/declaration.md").read_text("utf8")
         if selection["catalog"]:
-            prompt += "\n本批次根因类别目录 " + json.dumps(selection["catalog"]["categories"], ensure_ascii=False)
+            prompt += "\n本批次错误类别目录 " + json.dumps(selection["catalog"]["categories"], ensure_ascii=False)
         prompt += "\n本轮预算 "+str(self.levels[level]["steps"])+" 步。来源性质 "+json.dumps(
             {name:src["kind"] for name,src in sources.items()})
         for p in paths("prompts"):
             prompt += "\n"+Path(p).read_text("utf8")
         return dict(compaction=cfg.get("compaction",{}),pruner=cfg.get("pruner"),steps=self.levels[level]["steps"], skills=paths("skills"),servers=servers,
                     sources=sources,model=selection["model"],providerId=selection["provider"],provider=provider,
-                    catalog=selection["catalog"],snapshot=snapshot,reportSchema=schema,prompt=prompt,
+                    catalog=selection["catalog"],snapshot=snapshot,reportSchema=schema,prompt=prompt,declarations=declarations,
                     python=sys.executable,root=str(ROOT))

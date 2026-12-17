@@ -17,12 +17,13 @@ function icon(name, size=17) {
 }
 document.querySelectorAll('[data-icon]').forEach(el => el.outerHTML = icon(el.dataset.icon))
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-const short = text => text.length > 86 ? text.slice(0,85) + '…' : text
+const short = (text, limit = 86) => text.length > limit ? text.slice(0, limit - 1) + '…' : text
 const display = v => typeof v==='string'?v:JSON.stringify(v,null,2)
 const labels = { prep:'准备失败', cancelled:'已停止', ok:'已定位', warn:'证据不足', fail:'失败', running:'调查中', pending:'待处理' }
 const errors = { budget:'模型步骤已用尽，保留已查证据', invalid_evidence:'证据编号或调用关联有误', invalid_report:'报告结构或证据校验失败', interrupted:'服务中断', invalid_log:'日志校验失败', not_found:'日志不存在', invalid_row:'样本字段不完整或 JSON 格式错误', prepare_error:'日志准备失败', mismatch:'日志与样本不匹配',
   source_missing:'找不到日志来源', access_denied:'无权访问日志', download_failed:'日志下载失败', parse_failed:'日志解析失败',
-  worker_error:'调查过程异常', model_error:'模型调用或返回格式异常', model_unavailable:'批次模型连接不可用', timeout:'调查超时', incomplete:'未取得有效报告',
+  worker_error:'调查过程异常', model_error:'模型调用或返回格式异常', model_unavailable:'批次模型连接不可用',
+  strict_tool_unsupported:'当前模型连接不支持调查声明所需的严格工具 Schema', timeout:'调查超时', incomplete:'未取得有效报告',
   request_error:'请求失败，请检查服务或单行数据大小', cancelled:'批次已停止' }
 const batches = []
 let config, batch, selected, tab, filter, opened, timer
@@ -74,7 +75,8 @@ function filters() {
 // Only draw a linear path when every adjacency is explicitly supported.
 // Branching and disconnected graphs use an edge list to avoid invented arrows.
 function graph(report) {
-  const { findings, roots, links, gaps } = report
+  const { findings, roots, links } = report
+  if (!links.length) return ''
   const byId = new Map(findings.map((f,i)=>[f.id, { ...f, i }]))
   const order = findings.filter(f => !links.some(l => l.to === f.id))
   let linear = order.length === 1 && links.length + 1 === findings.length
@@ -94,12 +96,33 @@ function graph(report) {
     findings.map(f=>`<div class="block">${node(f)}</div>`).join('') + links.map((l,i)=>`<div><button class="text" data-do="link" data-id="${i}">${esc(short(byId.get(l.from).label))} → ${esc(short(byId.get(l.to).label))}</button></div>`).join('')
   return `<section class="chain"><div class="heading"><h3>${icon('chain',19)}故障因果链</h3>
     <div class="legend">${roots.length?'<span>根因</span>':''}<span>异常发现</span></div></div>
-    ${path}${gaps.length?`<div class="notice">证据缺口　${esc(gaps.join(' · '))}</div>`:''}</section>`
+    ${path}</section>`
 }
-function category(rootId, report) {
-  const entry = report.rootCategories?.find(c => c.rootId === rootId)
-  const label = entry ? (entry.name || '类别待确认') : (report.version === 1 ? '类别未记录' : '')
-  return label ? `<span class="category-tag"${entry?.reason?` title="${esc(entry.reason)}"`:''}>${esc(label)}</span>` : ''
+function categoryEntry(id, report) {
+  return report.findingCategories?.find(c => c.findingId === id) ?? report.rootCategories?.find(c => c.rootId === id)
+}
+const categoryLabel = entry => entry?.name || (entry ? '类别待确认' : '类别未记录')
+function category(id, report) {
+  const entry = categoryEntry(id, report)
+  return `<span class="category-tag"${entry?.reason?` title="${esc(entry.reason)}"`:''}>${esc(categoryLabel(entry))}</span>`
+}
+function conclusions(report) {
+  const roots = new Set(report.roots)
+  const groups = new Map()
+  for (const finding of report.findings) {
+    const entry = categoryEntry(finding.id, report)
+    const key = entry?.categoryId ? `id:${entry.categoryId}` : categoryLabel(entry)
+    if (!groups.has(key)) groups.set(key, {label:categoryLabel(entry), findings:[]})
+    groups.get(key).findings.push({finding, entry})
+  }
+  const rootText = report.findings.filter(f => roots.has(f.id)).map(f =>
+    `<li><strong>${esc(f.label)}</strong> ${category(f.id, report)}</li>`).join('')
+  const categories = [...groups.values()].map(group =>
+    `<li><strong>${esc(group.label)}</strong><ul>${group.findings.map(({finding, entry}) =>
+      `<li>${esc(finding.label)}${roots.has(finding.id)?' <span class="root-tag">根因</span>':''}${entry?.reason?` <span class="note">${esc(entry.reason)}</span>`:''}</li>`).join('')}</ul></li>`).join('')
+  return `<section class="block report-conclusions"><h3>根因结论</h3>
+    ${rootText?`<ul>${rootText}</ul>`:'<p>根因待确认</p>'}
+    ${categories?`<h3>涉及的错误类别</h3><ul>${categories}</ul>`:'<p class="note">暂无确认的错误发现</p>'}</section>`
 }
 function clipping(x, r) {
   const pruned = (r.events ?? []).filter(e => e.phase === 'context_pruned' && e.callId === x.callId)
@@ -115,7 +138,7 @@ function evidence(x, result) {
     <div class="note mono">${esc(r.locator ?? r.status)} ${clipping(x,result)}</div></div>`
 }
 function steps(run) {
-  const history = run.history ?? []
+  const history = [...(run.history ?? [])].sort((a,b)=>a.step-b.step || (a.order ?? 0)-(b.order ?? 0))
   const rounds = new Map()
   const byCall = new Map(history.map((h,i)=>[h.callId,i]))
   const notes = new Map()
@@ -133,27 +156,52 @@ function steps(run) {
   })
   const row = (h, i) => {
     const {check, result, tool, kind} = h
-    const checkStatus = result.id?'已取证':({missing:'缺失',loaded:'已加载',ok:'参考',error:'调用失败'}[result.status] ?? '不可用')
+    const checkStatus = result.id?'已取证':({
+      missing:'缺失',loaded:'已加载',ok:'参考',error:'调用失败',not_executed:'未执行',
+      running:'等待结果',interrupted:'已中断',
+    }[result.status] ?? '不可用')
     const judgments = (notes.get(i) ?? []).map(({judgment,indexes})=>`<div class="judgment"><b>判断</b> ${esc(judgment.text)}
       ${refs(judgment.evidenceIds)}${indexes.length>1?` <span class="note">关联检查 ${indexes.map(n=>n+1).join('、')}</span>`:''}</div>`).join('')
+    const displayIntent = h.intent || (kind==='execution' && run.investigationDeclarations && run.investigationDeclarations!=='off')
+    const observation = result.value ?? result.reason ?? ''
+    const observationText = typeof observation === 'string' ? observation : JSON.stringify(observation)
+    const observed = short(observationText, 180)
+    const {if_yes, if_no, ...args} = check
+    const hasAssessment = (run.judgments ?? []).some(judgment=>judgment.callIds.includes(h.callId))
+    const awaitingAssessment = displayIntent && kind==='execution' && !hasAssessment &&
+      !['running','interrupted','not_executed'].includes(result.status)
+    const expanded = opened.has(h.callId)
     return `<div class="step">
-    <button class="step-title" data-do="toggle" data-id="${i}" aria-expanded="${opened.has(i)}">
+    <div class="step-title">
       <span class="num">${i+1}</span><strong>${esc(check.question || check.name || check.path || tool)}</strong><code class="target">${esc(check.target || (kind==="rule"?"业务判据":kind==="history"?"历史参考":"执行"))}</code>
-      <span class="spacer"></span><span class="badge ${result.id||result.status==='loaded'?'ok':'warn'}">${checkStatus}</span>${icon('down')}
-    </button>
-    <div class="step-body" ${opened.has(i)?'':'hidden'}>
-      <div class="observed"><code class="muted">${esc(tool)}</code>
-        ${result.id?`<button class="text" data-do="evidence" data-id="${esc(result.id)}">${icon('link',14)}证据 ${esc(result.id)}</button>`:`<pre>${esc(display(result.value ?? result.reason))}</pre>`}</div>
+      <span class="spacer"></span><span class="badge ${result.id||result.status==='loaded'?'ok':'warn'}">${checkStatus}</span>
+    </div>
+    <div class="step-body">
+      ${displayIntent?`<p class="step-intent"><strong>为什么查</strong> ${esc(h.intent ?? '未记录')}</p>`:''}
+      <div class="observed"><strong>查询结果</strong><pre>${esc(observed)}</pre>
+        ${result.id?`<button class="text" data-do="evidence" data-id="${esc(result.id)}">${icon('link',14)}证据 ${esc(result.id)}</button>`:''}</div>
       ${clipping(h,run)}
-      ${check.if_yes || check.if_no ? `<div class="branches"><div><span>若是</span>${esc(check.if_yes)}</div><div><span>若否</span>${esc(check.if_no)}</div></div>`:''}
-    </div>${judgments}</div>`
+      ${judgments}${awaitingAssessment?'<p class="note">查后判断未记录</p>':''}
+      <button class="text step-toggle" data-do="toggle" data-id="${esc(h.callId)}" aria-expanded="${expanded}"
+        aria-controls="check-details-${i}">调用细节 ${icon('down',14)}</button>
+      <div class="step-details" id="check-details-${i}" ${expanded?'':'hidden'}>
+        <code class="muted">${esc(tool)}</code>
+        ${Object.keys(args).length?`<pre>${esc(display(args))}</pre>`:''}
+        ${if_yes || if_no ? `<div class="branches"><div><span>若是</span>${esc(if_yes)}</div><div><span>若否</span>${esc(if_no)}</div></div>`:''}
+        ${!result.id && observed!==observationText?`<pre>${esc(display(observation))}</pre>`:''}
+      </div>
+    </div></div>`
   }
-  return [...rounds.entries()].sort(([a],[b])=>a-b).map(([step, entries])=>
-    `<section class="round"><h3>${step > 0 ? `第 ${esc(step)} 轮` : '准备阶段'} <span class="note">${entries.length} 项检查</span></h3>${entries.map(([h,i])=>row(h,i)).join('')}</section>`
-  ).join('') || '<p class="empty">本次没有读取记录</p>'
+  const timeline = [...rounds.entries()].map(([step, entries])=>
+    `<section class="round"><h3>${step > 0 ? `第 ${esc(step)} 轮` : '准备阶段'} <span class="note">${entries.length} 项调用</span></h3>${entries.map(([h,i])=>row(h,i)).join('')}</section>`
+  ).join('')
+  const notices = (run.investigationNotices ?? []).filter(n =>
+    !history.some(h=>h.callId===n.callId && h.result.status==='not_executed'))
+  return (timeline || '<p class="empty">本次没有读取记录</p>') + (notices.length ?
+    `<div class="block"><h3>调查声明提示</h3><ul>${notices.map(n=>`<li>第 ${esc(n.step)} 轮 · ${esc(n.message)}</li>`).join('')}</ul></div>` : '')
 }
 function finding(f, report) {
-  return `<div class="block"><h3>${esc(f.label)} ${report.roots.includes(f.id)?'<span class="root-tag">根因</span>'+category(f.id,report):''}</h3>
+  return `<div class="block"><h3>${esc(f.label)} ${report.roots.includes(f.id)?'<span class="root-tag">根因</span>':''}${category(f.id,report)}</h3>
     <p>预期　${esc(f.expected)}</p><p>实际　${esc(f.actual)}</p><p>${f.impact==='supported'?'与问题有关':'影响待核实'}　${refs(f.evidence)}</p></div>`
 }
 function link(l, report) {
@@ -163,7 +211,7 @@ function link(l, report) {
 function summary(r) {
   const p = r.report
   const lines = (title, xs) => xs.length?`<div class="block"><h3>${title}</h3>${xs.map(s=>`<p>${esc(s)}</p>`).join('')}</div>`:''
-  return (p?lines('问题现象',[p.phenomenon])+lines('调查摘要',[p.summary])+p.findings.map(f=>finding(f,p)).join('')+p.links.map(l=>link(l,p)).join('')+
+  return (p?conclusions(p)+graph(p)+lines('问题现象',[p.phenomenon])+lines('调查摘要',[p.summary])+p.findings.map(f=>finding(f,p)).join('')+p.links.map(l=>link(l,p)).join('')+
     lines('证据缺口',p.gaps)+lines('改进建议',p.suggestions):'') + lines('提交校验',r.corrections??[]) +
     `<p class="note">调查 ${r.turns??0} 步 · 快照 ${esc(r.snapshot??'不可用')}</p>`
 }
@@ -197,7 +245,7 @@ function detail() {
   main.innerHTML = title + (!r ? `<p class="empty">${x.running?'正在调查…':'等待处理'}</p>` :
     (x.running?'<div class="notice">正在调查 · 已记录 '+history.length+' 次调用</div>':failed?`<div class="empty">${esc(errors[r.reason] || errors[r.status] || '处理失败')} ${esc(r.fields?.join('、'))}
       ${r.status==='model_unavailable' && r.reason?`<p>${esc(r.reason)}</p>`:''}
-      ${config.synthetic && r.status==='prepare_error'?'<p>演示模式只接受配套合成样本。</p>':''}</div>`:graph(r.report)) +
+      ${config.synthetic && r.status==='prepare_error'?'<p>演示模式只接受配套合成样本。</p>':''}</div>`:'') +
     `<div class="tabs">${['调查过程','归因报告','trace视图'].map((label,i)=>
       `<button class="${tab===i?'current':''}" data-do="tab" data-id="${i}" aria-pressed="${tab===i}">${label}${i===0?` <span class="counter">${history.length}</span>`:''}</button>`).join('')}</div>
       ${tab===2?'':`<div class="content">${tab===0?steps(r):summary(r)}</div>`}`)
@@ -250,7 +298,7 @@ function select(i) {
   tab=0
   traceLocator=null
   localStorage.setItem('diagnose-selection',JSON.stringify([batch.id,i]))
-  opened=new Set([item().result?.history?.[0]?.tool==='skill'?1:0])
+  opened=new Set()
   renderList()
   detail()
 }
@@ -283,11 +331,7 @@ async function refresh(action) {
   batch=b
   renderBatch()
   renderList()
-  if(changed) {
-    if(item().result?.history?.length>1 && opened.size===1 && opened.has(0)
-       && item().result.history[0].tool==='skill') opened=new Set([1])
-    detail()
-  }
+  if(changed) detail()
 }
 function failure(e) { notify(e.message || '刷新失败') }
 async function poll() {
@@ -374,7 +418,7 @@ async function history() {
 function help() {
   if (!config) return
   modal('使用说明',`<div class="block"><h3>新建批次</h3><p>上传 JSONL 后选择调查等级。服务器后台执行，刷新后可继续查看。导出结果包含证据片段，请按内部数据保管。</p></div>
-    <div class="block"><h3>看懂两条链</h3><p>故障因果链展示有依据的传播方向，点击节点或箭头查看证据。调查过程按 Agent 的检查顺序记录问题、判断条件与实际观测。</p></div>
+    <div class="block"><h3>调查与归因</h3><p>调查过程按检查顺序展示理由、结果和判断。归因报告汇总错误类别、根因与故障因果链，点击节点或箭头可查看证据。</p></div>
     <div class="block"><h3>复查日志</h3><p>点击证据编号查看观测片段。${config.viewer?'可从证据切换到 trace视图。':'当前可查看已保存的片段。'}</p></div>
     ${config.synthetic?'<p class="notice">当前使用模拟模型和合成日志，仅用于验证流程。</p>':''}`)
 }
@@ -405,9 +449,9 @@ document.addEventListener('click',e=>{
     case 'sample':select(i);break
     case 'tab':if(i===2) openTrace();else {tab=i;detail()}break
     case 'toggle':
-      if(opened.has(i)) opened.delete(i);else opened.add(i)
-      button.setAttribute('aria-expanded',String(opened.has(i)))
-      button.nextElementSibling.hidden=!opened.has(i)
+      if(opened.has(id)) opened.delete(id);else opened.add(id)
+      button.setAttribute('aria-expanded',String(opened.has(id)))
+      button.nextElementSibling.hidden=!opened.has(id)
       break
     case 'finding':modal('异常发现',finding(report.findings[i],report));break
     case 'link':modal('传播依据',link(report.links[i],report));break

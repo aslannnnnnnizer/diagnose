@@ -278,7 +278,7 @@
 | llm-deepseek-api-key | packages/llm/llm-deepseek-api-key | 删除 | 未进入目标运行依赖，排除专属产品或开发模块 | @deepseek-ai/schemastery | @deepseek-ai/cordis, @deepseek-ai/cordis-plugin-loader, credentials, deepseek-auth, launch-environment, llm, llm-deepseek |
 | llm-mock | packages/experimental/llm-mock | 隔离 | 仅保留源码供后续启用，不进入运行注册表 | @deepseek-ai/schemastery | @deepseek-ai/cordis, llm |
 | llm-mock-server | packages/test-support/llm-mock-server | 删除 | 未进入目标运行依赖，排除专属产品或开发模块 |  | @deepseek-ai/cordis |
-| llm-pi-ai | packages/llm/llm-pi-ai | 修改 | 复用原生模型适配器，增加 Chat Completions 请求体扩展 | @deepseek-ai/schemastery, brand, util-values | @deepseek-ai/cordis, @deepseek-ai/cordis-plugin-loader, attachment, authorization, credentials, fs, launch-environment, llm, timeout |
+| llm-pi-ai | packages/llm/llm-pi-ai | 修改 | 复用原生模型适配器，支持请求体扩展与严格工具 Schema | @deepseek-ai/schemastery, brand, util-values | @deepseek-ai/cordis, @deepseek-ai/cordis-plugin-loader, attachment, authorization, credentials, fs, launch-environment, llm, timeout |
 | llm-replay | packages/test-support/llm-replay | 删除 | 未进入目标运行依赖，排除专属产品或开发模块 | brand, session-format-catalog, util-values | @deepseek-ai/cordis, compaction, deepseek-llm-api-extensions, llm, session |
 | llm-retry | packages/llm/llm-retry | 保留 | 打包入口或其源码依赖 | @deepseek-ai/schemastery, brand | @deepseek-ai/cordis, agent, llm, session, session-projection, timeout |
 | loader-smoke | packages/test-support/loader-smoke | 删除 | 未进入目标运行依赖，排除专属产品或开发模块 |  | @deepseek-ai/cordis, agent, http-proxy, llm, session |

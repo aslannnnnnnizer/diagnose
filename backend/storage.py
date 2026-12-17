@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from .report import interrupt_observations
 from contextlib import contextmanager
 from datetime import datetime
 from uuid import uuid4
@@ -58,6 +59,7 @@ class Store:
                 result = json.loads(sample["result"] or "{}")
                 accepted = result.pop("acceptedStatus", None)
                 state = accepted if accepted in GOOD and result.get("report") else "interrupted"
+                interrupt_observations(result.get("history", []))
                 db.execute("UPDATE samples SET state=?,result=? WHERE rowid=?", (state, json.dumps(result), sample["rowid"]))
 
     @contextmanager

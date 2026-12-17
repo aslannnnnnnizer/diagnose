@@ -1,4 +1,4 @@
-# 归因与证据 v2
+# 归因与证据 v3
 
 现场反馈与评测判词都只是问题线索。模型可查阅工具目录、选择 Skill、提出可以区分解释的检查，并根据返回结果调整方向。每次查询用 question 说明目的，用 if_yes、if_no 说明两种观测的不同含义。多项独立观察可以在同一步并行。22 类错误定义由内部维护，可扩展、可共现。没有固定遍历顺序。
 
@@ -13,11 +13,11 @@
 
 ## 报告约定
 
-`submit_report` 使用 [报告提交 Schema](../diagnosis/schemas/report-v2.json) 与 [通用提示](../diagnosis/prompts/task.md)。`version` 为 2。`phenomenon` 概括问题，`summary` 概括核实结果，`findings` 每项含唯一 ID、预期、实际、影响和执行证据编号。`links` 连接发现编号并说明传播机制，证据需覆盖两端。`roots` 列出确认的根因发现编号。`gaps` 和 `suggestions` 为字符串列表。
+`submit_report` 使用 [报告提交 Schema](../diagnosis/schemas/report-v3.json) 与 [通用提示](../diagnosis/prompts/task.md)。`version` 为 3。`phenomenon` 概括问题，`summary` 概括核实结果，`findings` 每项含唯一 ID、预期、实际、影响和执行证据编号。`links` 连接发现编号并说明传播机制，证据需覆盖两端。`roots` 列出确认的根因发现编号。`gaps` 和 `suggestions` 为字符串列表。
 
-配置类别目录时，`rootCategories` 为每个根因提供一项 `rootId` 和 `categoryId`。暂时无法确定类别时，填写 `categoryId: null` 和 `reason`。框架填入类别名称 `name` 与报告顶层的 `categoryCatalogVersion`，使历史记录可按当时目录复核。[v1 Schema](../diagnosis/schemas/report.json) 用于已有报告的协议对照。
+配置类别目录时，`findingCategories` 为每项已核实发现提供一项 `findingId` 和 `categoryId`。暂时无法确定类别时，填写 `categoryId: null` 和 `reason`。框架填入类别名称 `name` 与报告顶层的 `categoryCatalogVersion`，使历史记录可按当时目录复核。归因报告按类别展示发现并突出根因，故障因果链取自同一报告的 `links`。已存报告可按 [v1](../diagnosis/schemas/report.json) 或 [v2](../diagnosis/schemas/report-v2.json) 的字段回看。
 
-后端拒绝结构错误、重复编号、错误快照、无效引用、重复边、环、入边指向的根因和影响待核实的根因，并给模型返回校验反馈。模型可在同一轮剩余预算内修正后重提，工具校验通过时结束调查。根因可有多项或留空，无根因必须写出缺口。调查过程的 `record_judgment` 用于保存阶段性判断。规则和历史只提供参考，字段含义、证据充分性和因果语义由内部复核。
+后端拒绝结构错误、重复编号、错误快照、无效引用、重复边、环、入边指向的根因和影响待核实的根因，并给模型返回校验反馈。模型可在剩余预算内修正后重提。通常确认一个主根因，确有多个时逐项保留，无根因时写出缺口。调查声明记录查前理由和查后判断。规则和历史只提供参考，字段含义、证据充分性和因果语义由内部复核。
 
 ## 对照验证
 

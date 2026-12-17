@@ -16,7 +16,9 @@ def main():
         if path.exists():
             with path.open(encoding="utf8") as stream:
                 for line in stream:
-                    history.append(observation(json.loads(line), snapshot, history))
+                    event = json.loads(line)
+                    if event.get("phase") != "started":
+                        history.append(observation(event, snapshot, history))
         status, report = accept(submission["report"], history, snapshot, submission["catalog"])
     except CycleError:
         result = {"error": "因果关系中存在环"}

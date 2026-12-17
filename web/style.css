@@ -95,12 +95,14 @@ code,.mono,pre{font-family:Consolas,"SFMono-Regular",monospace;font-size:13px}
 .content{padding:9px 26px 23px}
 .step{padding:0 0 0 43px;position:relative}
 .step:not(:last-child):before{position:absolute;content:"";top:35px;left:14px;bottom:-21px;width:1px;background:#dde2f1}
-.step-title{width:100%;justify-content:flex-start;text-align:left;padding:18px 0;border:0;white-space:normal;gap:12px;font-weight:600}
+.step-title{width:100%;text-align:left;padding:18px 0 8px;gap:12px;font-weight:600}
 .step-title strong{overflow-wrap:anywhere}
 .num{display:grid;place-items:center;width:29px;height:29px;border-radius:50%;background:#f0eeff;color:#5749dc;font:600 13px "Segoe UI",sans-serif;position:absolute;left:0}
 .target{background:#f3f5f9;color:#5b6b85;padding:2px 7px;border-radius:5px;font-weight:400;max-width:35%;overflow-wrap:anywhere}
-.step-title svg{color:var(--muted)}
-.step-title[aria-expanded="true"] svg{transform:rotate(180deg)}
+.step-toggle{margin-top:6px}
+.step-toggle[aria-expanded="true"] svg{transform:rotate(180deg)}
+.step-details{margin-top:6px}
+.step-details pre{margin:6px 0 0}
 .step-body{padding-bottom:17px}
 .step:not(:last-child){border-bottom:1px solid #f0f1f5}
 .observed{background:#f6f8fb;border-radius:8px;padding:12px 14px;display:flex;align-items:center;gap:12px}
@@ -146,6 +148,11 @@ dialog.wide{width:min(1100px,94vw)}
 .judgment b{margin-right:6px}
 .clip-label,.category-tag{display:inline-block;margin:4px 5px 0 0;padding:2px 7px;border-radius:5px;background:#fff3d9;color:#75521f;font-size:12px;overflow-wrap:anywhere}
 .category-tag{background:#edeafd;color:#5145ad}
+.content .chain{margin-left:0;margin-right:0}
+.report-conclusions ul{margin:.45rem 0;padding-left:1.35rem}
+.report-conclusions li{margin:.3rem 0}
+.step-intent strong{margin-right:6px}
+.step-body .judgment{margin:8px 0 0}
 .block pre.proof-text{max-height:min(64dvh,720px);line-height:1.55}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:10px 20px;color:white;background:#27334d;border-radius:10px;z-index:9}
 [hidden]{display:none!important}

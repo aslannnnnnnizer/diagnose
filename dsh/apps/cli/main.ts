@@ -18,7 +18,10 @@ ctx.baseUrl = pathToFileURL(process.cwd()).href+'/'
 const config = {
   'system-prompt': { personaPrefix: settings.prompt },
   'agent-default-model': { provider:settings.providerId, model:settings.model },
-  'llm-pi-ai': {providers:{[settings.providerId]:settings.provider}},
+  'llm-pi-ai': {
+    providers:{[settings.providerId]:settings.provider},
+    requiredStrictTools: ['observe','enforce'].includes(settings.declarations) ? ['declare_investigation'] : [],
+  },
   'session-persistence-jsonl':{root:resolve('sessions')},
   'storage-json':{root:resolve('storage')},
   'storage-domain':{backend:'json'},

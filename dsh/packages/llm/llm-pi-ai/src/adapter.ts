@@ -93,6 +93,7 @@ interface PiAiSnapshot {
 
 /** Constructor options for {@link PiAiAdapter}: the two resolution hooks the plugin owns. */
 export interface PiAiAdapterOptions {
+  requiredStrictTools?: () => readonly string[]
   /** Current validated profiles by provider route; called once per operation. */
   profiles: () => ReadonlyMap<string, ResolvedPiAiProviderProfile>
   /**
@@ -143,6 +144,12 @@ export interface PiAiAdapterOptions {
    */
   onThinkingOmitted?: (detail: { provider: string; model: string; count: number }) => void
 }
+
+const strictToolFailure = {
+  code: 'STRICT_TOOL_UNSUPPORTED',
+  message: 'Selected endpoint does not support the required strict tool schema',
+}
+const strictToolErrorText = /requires JSON-schema constrained sampling, but/i
 
 /** The two auth injectables a pi-ai collection is built with. */
 export interface PiAiAuthInjection {
@@ -515,6 +522,20 @@ export class PiAiAdapter extends LlmAdapter {
       const { context, digest } = bindThinkingToPrefix(converted, model.api, prefixDigests, manualThinking, (count) => {
         this.config.onThinkingOmitted?.({ provider: options.provider, model: options.model, count })
       })
+      const strictTools = this.config.requiredStrictTools?.() ?? []
+      if (context.tools?.some(tool => strictTools.includes(tool.name))) {
+        // These SDK transports implement strict JSON Schema and honor the require setting.
+        const strictApis: readonly string[] = [
+          'openai-completions', 'openai-responses', 'azure-openai-responses', 'openai-codex-responses',
+          'anthropic-messages', 'bedrock-converse-stream', 'mistral-conversations', 'google-generative-ai', 'google-vertex',
+        ]
+        if (!strictApis.includes(model.api)) {
+          throw LlmError.fromFailure(strictToolFailure)
+        }
+        context.tools = context.tools.map(tool => strictTools.includes(tool.name)
+          ? { ...tool, constrainedSampling: { type: 'json_schema', strict: 'require' } }
+          : tool)
+      }
       // The last response decides: pi-ai reports each one, and a call it
       // resends ends on the response to the request it sent last.
       let lastResponse: ProviderResponse | undefined
@@ -540,6 +561,10 @@ export class PiAiAdapter extends LlmAdapter {
             exhausted = true
             return
           }
+          if (result.value.type === 'finish' && result.value.reason.kind === 'error' &&
+              strictToolErrorText.test(result.value.reason.failure.message)) {
+            throw LlmError.fromFailure(strictToolFailure)
+          }
           yield result.value
         }
       } finally {
@@ -557,6 +582,9 @@ export class PiAiAdapter extends LlmAdapter {
       }
       if (options.signal?.aborted) {
         throw new LlmError('pi-ai request aborted by caller', 'ABORTED', { cause: error })
+      }
+      if (error instanceof Error && strictToolErrorText.test(error.message)) {
+        throw LlmError.fromFailure(strictToolFailure, { cause: error })
       }
       throw error
     } finally {

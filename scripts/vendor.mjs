@@ -43,7 +43,7 @@ for (const [name,{m,dir}] of Object.entries(modules)) {
   }
   if (key==='llm-pi-ai') {
     decision = '修改'
-    why = '复用原生模型适配器，增加 Chat Completions 请求体扩展'
+    why = '复用原生模型适配器，支持请求体扩展与严格工具 Schema'
   }
   if (used.has(name)||decision==='隔离') {
     for (const leaf of ['src','LICENSE','LICENSE.md','NOTICE']) {

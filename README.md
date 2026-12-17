@@ -45,7 +45,7 @@ sh scripts/start.sh
 | --- | --- |
 | 理解职责、批次生命周期与隔离边界 | [架构](docs/architecture.md) |
 | 内部并行开发准备模块、工具、技能、模型和解析器 | [接入指南](docs/integration.md) · [配置模板](examples/internal.config.json) |
-| 核对归因要求与报告校验 | [业务规范](docs/diagnosis.md) · [v2 提交 Schema](diagnosis/schemas/report-v2.json) |
+| 核对归因要求与报告校验 | [业务规范](docs/diagnosis.md) · [v3 提交 Schema](diagnosis/schemas/report-v3.json) |
 | 检查 476 个上游包与实际构建范围 | [裁剪清单](docs/inventory.md) · [上游差异](docs/upstream.md) |
 | 部署、验收、排障 | [操作手册](docs/operations.md) |
 

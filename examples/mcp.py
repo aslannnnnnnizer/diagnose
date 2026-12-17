@@ -45,7 +45,10 @@ def serve(req, seq):
     if method == "tools/list":
         return {"tools": [tool]}
     if method == "tools/call":
-        result = observe(req["params"]["arguments"]["target"], seq)
+        target = req["params"]["arguments"]["target"]
+        if variant == 8 and target == "note":
+            return {"isError": True, "content": [{"type": "text", "text": "fixture lookup failed"}]}
+        result = observe(target, seq)
         return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
     return {}
 

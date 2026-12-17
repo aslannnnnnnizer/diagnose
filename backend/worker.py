@@ -8,7 +8,7 @@ import threading
 import time
 from queue import Queue, Empty
 from .settings import ModelUnavailable, NODE, ROOT, WIN
-from .report import observation
+from .report import interrupt_observations, observation
 from .storage import verdict_text
 from .verdict import presentation
 
@@ -79,6 +79,40 @@ def run(settings, work, row, level, cancelled, save, selection=None):
     result = dict(history=[],events=[],turns=0,run=work.name)
     status = "prepare_error"
     accepted = None
+    journal = work/"observations.jsonl"
+    offset = 0
+    positions = {}
+
+    def read_observation(stream, notification=None):
+        nonlocal offset
+        line = stream.readline()
+        # A killed worker may leave a partial last line. Only replay complete records.
+        if not line.endswith(b"\n"):
+            if notification is not None:
+                raise End("invalid_evidence")
+            return False
+        try:
+            event = json.loads(line)
+            call_id = event["callId"]
+            phase = event.get("phase")
+            if notification is not None and (call_id, phase) != (notification["callId"], notification.get("phase")):
+                raise ValueError("observation notification mismatch")
+            history = result["history"]
+            position_key = (event["step"], call_id)
+            index = positions.get(position_key)
+            if index is not None and (phase == "started" or history[index]["result"]["status"] != "running"):
+                raise ValueError("duplicate observation")
+            entry = observation(event, result["snapshot"], history)
+            if index is None:
+                positions[position_key] = len(history)
+                history.append(entry)
+            else:
+                history[index] = entry
+        except (ValueError, KeyError, TypeError, RecursionError) as ex:
+            raise End("invalid_evidence") from ex
+        offset = stream.tell()
+        return True
+
     try:
         selection = selection or settings.plan()
         provider, worker_env = settings.connection(selection)
@@ -100,13 +134,13 @@ def run(settings, work, row, level, cancelled, save, selection=None):
         save(result)
         status = "worker_error"
         cfg = settings.profile(level,snapshot,work.name,selection,provider)
+        result["investigationDeclarations"] = cfg["declarations"]
         (work/"run.json").write_text(json.dumps(cfg,allow_nan=False),encoding="utf8")
         task = dict(query=row["query"],verdict=verdict_text(row["verdict"]),snapshot=snapshot,
                     context=prepared[0].get("context",""))
         final = {}
-        offset = 0
         def consume(data):
-            nonlocal offset, accepted
+            nonlocal accepted
             try:
                 e = json.loads(data)
             except ValueError:
@@ -117,16 +151,9 @@ def run(settings, work, row, level, cancelled, save, selection=None):
             if tag=="session":
                 result["session"] = e["sessionId"]
             elif tag=="observation":
-                with (work/"observations.jsonl").open("rb") as stream:
+                with journal.open("rb") as stream:
                     stream.seek(offset)
-                    event = json.loads(stream.readline())
-                    offset = stream.tell()
-                if event["callId"]!=e["callId"]:
-                    raise End("invalid_evidence")
-                try:
-                    result["history"].append(observation(event,snapshot,result["history"]))
-                except ValueError as ex:
-                    raise End("invalid_evidence") from ex
+                    read_observation(stream, e)
                 save(result)
             elif tag=="status" and e.get("phase") in ("step_start","step_end"):
                 result["events"].append({k:e[k] for k in ("phase","step","usage") if k in e})
@@ -146,6 +173,10 @@ def run(settings, work, row, level, cancelled, save, selection=None):
             elif tag=="correction":
                 result.setdefault("corrections", []).append(e["message"])
                 save(result)
+            elif tag=="investigation_notice":
+                entry = {k: e[k] for k in ("step", "callId", "message", "blocked") if k in e}
+                result.setdefault("investigationNotices", []).append(entry)
+                save(result)
             elif tag=="report_accepted" and accepted is None and e.get("status") in ("submitted", "insufficient"):
                 accepted = e["status"]
                 result.update(report=e["report"], acceptedStatus=accepted)
@@ -160,6 +191,8 @@ def run(settings, work, row, level, cancelled, save, selection=None):
             status = accepted
         elif final.get("exhausted"):
             raise End("budget")
+        elif ((final.get("reason") or {}).get("error") or {}).get("code") == "STRICT_TOOL_UNSUPPORTED":
+            raise End("strict_tool_unsupported")
         elif rc or (final.get("reason") or {}).get("kind")!="completed":
             raise End("model_error" if "reason" in final else status)
         else:
@@ -173,5 +206,19 @@ def run(settings, work, row, level, cancelled, save, selection=None):
     except (ValueError,TypeError,OSError,KeyError,RecursionError):
         # Never expose model contents, credentials or internal tracebacks to the web.
         pass
+    finally:
+        # process_lines has stopped the worker before control reaches here. Its
+        # journal may contain records whose stdout notifications were still queued.
+        try:
+            with journal.open("rb") as stream:
+                stream.seek(offset)
+                while read_observation(stream):
+                    pass
+        except FileNotFoundError:
+            pass
+        except (End, OSError):
+            if status not in ("cancelled", "timeout", "interrupted"):
+                status = "invalid_evidence"
+        interrupt_observations(result["history"])
     result.pop("acceptedStatus", None)
     return dict(result,status=accepted or status)

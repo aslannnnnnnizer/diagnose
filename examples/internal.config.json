@@ -1,5 +1,6 @@
 {
   "preparation": "prepare.py",
+  "investigationDeclarations": "off",
   "displayName": "系统中控RSI主agent",
   "defaultModel": {"provider": "internal-gateway", "model": "internal-model"},
   "providers": {

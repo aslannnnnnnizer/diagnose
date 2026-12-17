@@ -37,7 +37,7 @@ Web 和服务同源。所有 POST 需要 X-Diagnose 请求头，值为 1，用�
 | POST /api/batches/{id}/stop 或 retry | 停止或重试未完成样本 |
 | GET /api/batches/{id}/export | 导出当前全部行的 JSONL，未完成行也保留状态 |
 
-invalid_row / prepare_error 在业务调查前发生，检查关联和下载。worker_error 检查本地 Node、构建产物、启动依赖及 MCP 配置。model_unavailable 检查所选连接的配置和凭据。model_error 检查 Provider 地址和流式工具协议。budget 与 timeout 分别为步数和时间耗尽。invalid_evidence / invalid_report 检查可展示观测和报告约定。interrupted / cancelled 分别表示服务中断、用户停止。insufficient 是有效的缺证报告，submitted 表示有根因的报告通过结构校验。
+invalid_row / prepare_error 在业务调查前发生，检查关联和下载。worker_error 检查本地 Node、构建产物、启动依赖及 MCP 配置。model_unavailable 检查所选连接的配置和凭据。strict_tool_unsupported 表示当前连接或 Schema 无法启用严格工具解码，按接入指南验收网关或关闭调查声明。model_error 检查 Provider 地址和流式工具协议。budget 与 timeout 分别为步数和时间耗尽。invalid_evidence / invalid_report 检查可展示观测和报告约定。interrupted / cancelled 分别表示服务中断、用户停止。insufficient 是有效的缺证报告，submitted 表示有根因的报告通过结构校验。
 
 ## 验收清单
 

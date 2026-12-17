@@ -1,8 +1,10 @@
 """Deterministic OpenAI streaming fixture. Never used by the internal profile."""
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from uuid import uuid4
 
 
 def restored(messages):
@@ -29,7 +31,7 @@ def summary(messages):
     return "DEMO_STATE="+json.dumps(state)
 
 
-def decide(payload):
+def choose_actions(payload):
     messages = payload["messages"]
     compact = "CONTEXT CHECKPOINT COMPACTION" in str(messages[-1])
     previous = [m for m in messages if m["role"] == "tool"]
@@ -38,7 +40,7 @@ def decide(payload):
         return "本次压缩后按证据编号继续。"+summary(messages)
     checkpoint = restored(messages)
     assert "skill" in tools and "mcp__trace__read" in tools, tools
-    assert set(tools) <= {"skill", "read_skill_resource", "record_judgment", "submit_report", "mcp__trace__read", "mcp__kb__read",
+    assert set(tools) <= {"skill", "read_skill_resource", "declare_investigation", "submit_report", "mcp__trace__read", "mcp__kb__read",
                           "list_mcp_resource_templates","list_mcp_resources","read_mcp_resource"}, tools
     if not previous and not checkpoint:
         return [("skill", {"name": "device-check"})]
@@ -91,16 +93,59 @@ def decide(payload):
         gaps.append("日志记录为亮度操作，与判词冲突，缺少端侧反馈")
     if evidence.get("note",{}).get("value",{}).get("battery") == "low":
         finding("note", "低电量告警", "正常", "低电量，与问题的关系未知", "uncertain")
-    report = dict(version=2, phenomenon="请求调亮屏幕，反馈音量增加",
+    report = dict(version=3, phenomenon="请求调亮屏幕，反馈音量增加",
                 summary="已回查调用方和实际指令" if wrong else "判词与执行记录冲突",
                 findings=findings, links=links, roots=roots, gaps=gaps,
                 suggestions=["复核意图分类"] if routed and roots else ["补查端侧反馈或工具映射"])
-    if any("本批次根因类别目录" in str(message.get("content")) for message in messages if message["role"] in ("system", "developer")):
-        report["rootCategories"] = [dict(rootId=root, categoryId="routing" if root=="intent" else "execution")
-                                    for root in roots]
-    judgment = dict(text="实际指令与请求不符，需依据上游决策解释" if wrong else "执行指令符合请求，缺少端侧反馈",
-                    evidenceIds=[evidence["action"]["id"]])
-    return [("record_judgment", judgment), ("submit_report", dict(report=report))]
+    if any("本批次错误类别目录" in str(message.get("content")) for message in messages if message["role"] in ("system", "developer")):
+        categories = {"intent": "routing", "service": "routing", "action": "execution"}
+        report["findingCategories"] = []
+        for item in findings:
+            category = dict(findingId=item["id"], categoryId=categories.get(item["id"]))
+            if category["categoryId"] is None:
+                category["reason"] = "此发现尚未确认与该问题的关系"
+            report["findingCategories"].append(category)
+    return [("submit_report", dict(report=report))]
+
+
+def declare(actions, messages):
+    intents = []
+    purposes = {
+        "action": "区分下发指令偏差和设备端执行偏差",
+        "note": "核实是否存在需要单独记录的伴随告警",
+        "service": "确认实际调用方，以判断偏差位于分发还是工具映射",
+        "intent": "核实偏差是否已经出现在上游意图",
+    }
+    for index, (tool, args) in enumerate(actions, 1):
+        if tool == "mcp__trace__read":
+            intents.append(dict(calls=[index], text=purposes[args["target"]]))
+    assessments = []
+    for message in reversed(messages):
+        text = message.get("content")
+        if isinstance(text, list):
+            text = "\n".join(item.get("text", "") for item in text)
+        if message["role"] == "user" and isinstance(text, str) and "待判断取证调用号" in text:
+            assessments.extend(dict(callIds=[call], evidenceIds=[], text="依据已有观测保留可确认内容，缺失结果仍待核实")
+                               for call in text.split("待判断取证调用号 ")[-1].split())
+            break
+        if message["role"] != "tool" or not isinstance(text, str):
+            continue
+        if "调查声明已保存" in text or "有效条目已保存" in text:
+            break
+        marker = re.search(r"DIAGNOSE_CHECK_ID=(\S+)", text)
+        if marker:
+            detail = "未取得这项观测，暂时无法用它区分候选原因" if '"missing"' in text or "Error:" in text else "已阅读本次结果，结合其他执行观测判断偏差位置"
+            assessments.append(dict(callIds=[marker[1]], evidenceIds=[], text=detail))
+    return dict(intents=intents, assessments=assessments)
+
+
+def decide(payload):
+    actions = choose_actions(payload)
+    tools = {tool["function"]["name"] for tool in payload.get("tools", [])}
+    if isinstance(actions, list) and "declare_investigation" in tools and any(
+            tool in ("mcp__trace__read", "submit_report") for tool, _ in actions):
+        return [("declare_investigation", declare(actions, payload["messages"])), *actions]
+    return actions
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -115,7 +160,7 @@ class Handler(BaseHTTPRequestHandler):
         delta = {"role":"assistant"}
         is_call = isinstance(result, list)
         if is_call:
-            delta["tool_calls"] = [dict(index=i, id=f"call_{len(payload['messages'])}_{i}",
+            delta["tool_calls"] = [dict(index=i, id=f"call_{uuid4().hex}",
                 type="function", function=dict(name=name, arguments=json.dumps(args, ensure_ascii=False)))
                 for i,(name,args) in enumerate(result)]
         else:

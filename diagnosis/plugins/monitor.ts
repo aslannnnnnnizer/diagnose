@@ -1,21 +1,59 @@
 // Observe original results before the headless JSON and model-context limits.
 // Only the trusted profile can assign a source category or a visible argument.
 import { appendFileSync } from 'node:fs'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { checkPrefix, registerTools } from './tools.ts'
+import { declarationTool, InvestigationDeclarations, policyDenial, reportTool } from './declarations.ts'
+import type { InvestigationRole } from './declarations.ts'
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'diagnose-pending-assessments': { kind: 'diagnose-pending-assessments' }
+  }
+}
 export function monitor(settings) {
   return {name:'diagnosis',inject:['tools','agents'],apply(ctx) {
     let step=0
-    const checks = new Map<string, string | undefined>()
+    let refreshReferences=false
     const skills = new Map<string, string>()
     const pruneOrigins = new Set<number>()
     const corrections = new Set<string>()
     const emit = (message: object) => process.stdout.write(JSON.stringify(message)+'\n')
     const source = tool => settings.servers.find(s=>tool.startsWith('mcp__'+s.serverName+'__'))
-    registerTools(ctx, settings, checks, skills, (callId, message) => {
+    const toolPolicy = tool => settings.sources[source(tool)?.serverName]
+    const role = (tool: string): InvestigationRole => tool === declarationTool ? 'declaration' : tool === reportTool ? 'report'
+      : toolPolicy(tool)?.kind === 'execution' ? 'execution' : 'reference'
+    const mode = settings.declarations
+    const declarations = mode === 'observe' || mode === 'enforce' ? new InvestigationDeclarations(mode, emit) : undefined
+    const callRecord = exec => {
+      const tool = exec.name
+      const policy = toolPolicy(tool)
+      const args = Object.fromEntries(Object.entries(exec.arguments ?? {}).filter(([key]) =>
+        policy?.visibleArgs?.includes(key) || tool === 'skill' && key === 'name' ||
+        tool === 'read_skill_resource' && ['skill','path','offset'].includes(key)))
+      return {step, tool, callId:exec.callId, args, kind:policy?.kind ?? 'rule',
+        intent:declarations?.intent(exec.callId), order:declarations?.order(exec.callId)}
+    }
+    const recordObservation = (record: {callId: string; phase: 'started' | 'finished'}) => {
+      appendFileSync('observations.jsonl',JSON.stringify(record)+'\n',{encoding:'utf8',mode:0o600})
+      emit({type:'observation',callId:record.callId,phase:record.phase})
+    }
+    if (declarations) {
+      ctx.tools.register(declarations.tool())
+      ctx.on('tools/pre-execute', async (exec, next) => {
+        const reason = declarations.check(exec.callId, role(exec.name))
+        return reason ? { kind: 'deny', reason, info: { name: 'InvestigationDeclarationError', code: policyDenial } } : next()
+      })
+    }
+    registerTools(ctx, settings, skills, (callId, message) => {
       corrections.add(callId)
       emit({type:'correction', message})
     })
     ctx.on('session/event',(_session,event)=>{
+      if (declarations && event.type === 'assistant/message') {
+        const calls = event.data.message.content.filter(block => block.type === 'tool-call')
+        declarations.begin(event.data.step, calls.map(({id, name}) => ({id, role:role(name)})))
+      }
       if (event.type === 'compaction/prune') {
         for (const origin of event.data.shadowedSeqs) pruneOrigins.add(origin)
       }
@@ -26,6 +64,7 @@ export function monitor(settings) {
       if (['compaction/prune','compaction/summary'].includes(event.type)) {
         emit({type:'checkpoint',phase:event.type})
       }
+      if (event.type === 'compaction/summary') refreshReferences=true
     })
     ctx.on('agent/pre-step',async (event,next)=>{
       if(event.step>settings.steps) {
@@ -33,53 +72,64 @@ export function monitor(settings) {
         return {kind:'reject'}
       }
       step=event.step
-      return next()
+      const decision = await next()
+      if (!refreshReferences || decision.kind !== 'enter') return decision
+      refreshReferences = false
+      const callIds = declarations?.pendingAfterCompaction()
+      if (!callIds?.length) return decision
+      const reminder = createUserMessage({
+        source: { kind: 'diagnose-pending-assessments' },
+        content: [{type:'text', text:'上下文已经压缩。引用下列尚未记录判断的调用号。缺少支持材料时请如实说明。\n待判断取证调用号 '+callIds.join(' ')}],
+      })
+      return {...decision, messages:[...decision.messages, reminder]}
     },{prepend:true})
+    ctx.on('tools/execute', async (exec, next) => {
+      if (exec.name !== declarationTool && exec.name !== reportTool) {
+        recordObservation({...callRecord(exec), phase:'started'})
+      }
+      return next()
+    })
     ctx.on('tools/post-execute', async (exec,result,next) => {
       const decision = await next()
-      if (decision.kind !== 'accept' || 'value' in decision || !source(exec.name)) return decision
+      if (decision.kind !== 'accept' || 'value' in decision || exec.name === declarationTool || exec.name === reportTool ||
+          (!declarations && !source(exec.name))) return decision
       return {...decision, content: [...decision.content ?? result.content, {type:'text', text:`${checkPrefix}${exec.callId}`}]}
     })
     ctx.on('tools/result',(exec,result)=>{
       const tool=exec.name
-      if (tool === 'submit_report') {
+      const blocked = result.error?.info?.code === policyDenial ? result.error.message : undefined
+      if (tool === reportTool) {
         if (!result.isError && result.concludesTurn) emit({type:'report_accepted', ...result.value})
         else if (result.isError && result.error?.info?.code !== 'ABORTED' && result.error?.info?.code !== 'ABORTED_BEFORE_DISPATCH' &&
-          !exec.signal.aborted && !corrections.has(exec.callId)) {
+          !exec.signal.aborted && !blocked && !corrections.has(exec.callId)) {
           emit({type:'correction', message:'报告工具调用未通过，请检查 report 参数及其字段'})
         }
         corrections.delete(exec.callId)
         return
       }
-      if (tool === 'record_judgment') {
-        if (!result.isError) emit({type:'judgment', step, ...result.value})
-        return
-      }
+      if (tool === declarationTool) return
       if (tool === 'skill' && !result.isError && result.value?.resourceBase?.kind === 'directory' && !result.value.resourceBase.host) {
         skills.set(result.value.name, result.value.resourceBase.path)
       }
-      const server=source(tool)
-      const policy=settings.sources[server?.serverName]
-      const args=Object.fromEntries(Object.entries(exec.arguments??{}).filter(([k])=>policy?.visibleArgs?.includes(k)||
-        tool==='skill'&&k==='name'||tool==='read_skill_resource'&&['skill','path','offset'].includes(k)))
+      const policy=toolPolicy(tool)
       let observation
       if(policy && !result.isError){
         const text=result.content.filter(b=>b.type==='text'&&!b.text.startsWith(checkPrefix+exec.callId)).map(b=>b.text).join('')
         try {observation=result.value?.structuredContent??JSON.parse(text)} catch {}
       }
-      const record={step,tool,callId:exec.callId,args,kind:policy?.kind??'rule',error:result.isError,
+      const record={...callRecord(exec),phase:'finished' as const,error:result.isError,blocked,
         observation:observation&&typeof observation==='object'?{
           status:observation.status,id:observation.id,snapshot:observation.snapshot,value:observation.value,
           locator:observation.locator,reason:observation.reason,redacted:observation.redacted,truncated:observation.truncated
         }:undefined}
-      appendFileSync('observations.jsonl',JSON.stringify(record)+'\n',{encoding:'utf8',mode:0o600})
-      checks.set(exec.callId, policy?.kind === 'execution' && observation?.snapshot === settings.snapshot &&
+      const evidenceId = policy?.kind === 'execution' && observation?.snapshot === settings.snapshot &&
         observation?.status === 'ok' && typeof observation?.id === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(observation.id) &&
         typeof observation.locator === 'string' && observation.locator.trim() && observation.value != null &&
         observation.value !== '' && !(Array.isArray(observation.value) && !observation.value.length) &&
         !(typeof observation.value === 'object' && !Object.keys(observation.value).length) &&
-        typeof observation.truncated === 'boolean' && typeof observation.redacted === 'boolean' ? observation.id : undefined)
-      emit({type:'observation',callId:exec.callId})
+        typeof observation.truncated === 'boolean' && typeof observation.redacted === 'boolean' ? observation.id : undefined
+      if (!blocked) declarations?.complete(exec.callId, evidenceId, policy?.kind === 'execution')
+      recordObservation(record)
     })
   }}
 }

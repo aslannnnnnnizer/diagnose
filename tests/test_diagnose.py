@@ -9,6 +9,7 @@ from copy import deepcopy
 from http.server import ThreadingHTTPServer
 import pytest
 from fastapi.testclient import TestClient
+from backend import worker as worker_module
 from backend.app import create
 from backend.settings import ROOT, ModelUnavailable, Settings, connection_revision
 from backend.worker import run,process_lines,End
@@ -55,8 +56,18 @@ def test_native_session_and_tools(chain,model):
     assert "问题样本归因调查员" in str(model.record[0])
     assert "device-check" in str(model.record[0])
     assert all("kb__" not in str(r["tools"]) for r in model.record[:5])
-    assert chain["report"]["rootCategories"][0]["name"]=="分发错误"
-    assert chain["judgments"][0]["callIds"]==[chain["history"][1]["callId"]]
+    assert chain["report"]["version"] == 3
+    assert {c["findingId"]: c["name"] for c in chain["report"]["findingCategories"]} == {
+        "intent": "分发错误", "service": "分发错误", "action": "执行错误",
+    }
+    executions = {h["callId"] for h in chain["history"] if h["kind"] == "execution" and h["intent"]}
+    assert len(executions) == 4 and executions <= {cid for j in chain["judgments"] for cid in j["callIds"]}
+    wire_tools = {t["function"]["name"]: t["function"] for t in model.record[0]["tools"]}
+    assert wire_tools["declare_investigation"]["strict"] is True
+    assert wire_tools["declare_investigation"]["parameters"]["required"] == ["intents", "assessments"]
+    assert "record_judgment" not in wire_tools
+    assert wire_tools["mcp__trace__read"]["strict"] is not True
+    assert set(wire_tools["mcp__trace__read"]["parameters"]["properties"]) == {"target", "question", "if_yes", "if_no"}
     assert chain["history"][3]["result"]["status"]=="loaded"
 
 
@@ -65,7 +76,7 @@ def test_reject_unsupported(chain,defect):
     r = deepcopy(chain)
     p=r["report"]
     p.pop("categoryCatalogVersion", None)
-    for category in p.get("rootCategories", []):
+    for category in p.get("findingCategories", []):
         category.pop("name", None)
     if defect=="unknown":
         p["findings"][0]["evidence"]=["fake"]
@@ -134,6 +145,37 @@ def test_limits_and_model_error(tmp_path,model):
                       Settings().env,time.monotonic()+.2,lambda:None,lambda _:None)
 
 
+@pytest.mark.parametrize("stop_reason", ["cancelled", "timeout"])
+def test_stop_replays_journal_without_stdout_notifications(tmp_path, monkeypatch, stop_reason):
+    snapshot = "stop-test"
+    first = dict(phase="started", tool="trace", callId="first", kind="execution",
+                 step=1, args={"target": "action"}, intent="确认实际下发的指令")
+    returned = dict(first, phase="finished", observation=dict(
+        status="ok", id="E1", snapshot=snapshot, locator="$.action", value={"called": "volume"},
+        redacted=False, truncated=False,
+    ))
+    unfinished = dict(first, callId="second", intent="区分路由和工具映射")
+
+    def stop_during_execution(cmd, body, work, env, deadline, cancelled, handler):
+        if cmd[1] == ROOT/"backend/prepare.py":
+            handler(json.dumps({"snapshot": snapshot}).encode())
+            return 0
+        journal = work/"observations.jsonl"
+        with journal.open("wb") as stream:
+            for event in (first, returned, unfinished):
+                stream.write(json.dumps(event).encode()+b"\n")
+            stream.write(b'{"phase":')
+        raise End(stop_reason)
+
+    monkeypatch.setattr(worker_module, "process_lines", stop_during_execution)
+    result = investigate(tmp_path, None, 1)
+    assert result["status"] == stop_reason
+    completed, interrupted = result["history"]
+    assert completed["callId"] == "first" and completed["result"]["id"] == "E1"
+    assert interrupted["callId"] == "second" and interrupted["intent"] == unfinished["intent"]
+    assert interrupted["result"] == {"status": "interrupted", "reason": "调查已中断，未取得工具结果"}
+
+
 def test_batch_persistence(tmp_path):
     headers={"X-Diagnose":"1"}
     samples=(ROOT/"examples/samples.jsonl").read_bytes()
@@ -169,9 +211,15 @@ def test_batch_persistence(tmp_path):
 def test_recovery_stop_retry(tmp_path):
     store=Store(tmp_path)
     bid=store.create("test","file","basic",parse((ROOT/"examples/samples.jsonl").read_bytes()))
-    store.claim()
+    job = store.claim()
+    store.save(job, {"status": "running", "history": [
+        {"callId": "started", "intent": "核对实际指令", "result": {"status": "running"}},
+    ]})
     store=Store(tmp_path)
-    assert store.batches(bid)["items"][0]["result"]["status"]=="interrupted"
+    recovered = store.batches(bid)["items"][0]["result"]
+    assert recovered["status"] == "interrupted"
+    assert recovered["history"][0]["intent"] == "核对实际指令"
+    assert recovered["history"][0]["result"]["status"] == "interrupted"
     assert store.claim()["line"]==2
     store.change(bid,"stop")
     assert store.stopped(bid) and store.claim() is None
@@ -248,14 +296,14 @@ def test_report_correction_and_budget(tmp_path, model, monkeypatch):
             if not any("unknown-proof" in str(message.get("content")) for message in payload["messages"] if message["role"]=="tool"):
                 report = next(args["report"] for name, args in result if name == "submit_report")
                 report["findings"][0]["evidence"] = ["unknown-proof"]
-            else:
-                result = [(tool, args) for tool, args in result if tool != "record_judgment"]
         return result
 
     monkeypatch.setattr(model_fixture, "decide", reject_first)
     repaired = investigate(tmp_path, model, 1)
     assert repaired["status"]=="submitted" and len(repaired["corrections"])==1
-    assert "unknown-proof" in repaired["corrections"][0] and len(repaired["judgments"])==1
+    assert "unknown-proof" in repaired["corrections"][0] and repaired["judgments"]
+    assessed = [cid for judgment in repaired["judgments"] for cid in judgment["callIds"]]
+    assert len(assessed) == len(set(assessed))
     assert len(repaired["history"])==6
     exhausted = investigate(tmp_path, model, 1, steps=5)
     assert exhausted["status"]=="budget" and exhausted["corrections"] and exhausted["judgments"] and exhausted["history"]
@@ -270,6 +318,117 @@ def test_report_correction_and_budget(tmp_path, model, monkeypatch):
     monkeypatch.setattr(model_fixture, "decide", text_only)
     unsubmitted = investigate(tmp_path, model, 1)
     assert unsubmitted["status"]=="invalid_report" and unsubmitted["history"] and unsubmitted["corrections"]
+
+
+def test_three_round_declarations_and_failed_check(tmp_path, model, monkeypatch):
+    def decide(payload):
+        messages = payload["messages"]
+        tools = [str(m["content"]) for m in messages if m["role"] == "tool"]
+        if not tools:
+            actions = [("skill", {"name": "device-check"}),
+                       ("mcp__trace__read", {"target": "action", "question": "哪项指令实际下发？"})]
+        elif not any("$.device.service" in content for content in tools):
+            actions = [("mcp__trace__read", {"target": "service", "question": "哪个服务发出指令？"}),
+                       ("mcp__trace__read", {"target": "note", "question": "有无伴随告警？"})]
+        else:
+            actions = model_fixture.choose_actions(payload)
+        return [("declare_investigation", model_fixture.declare(actions, messages)), *actions]
+
+    monkeypatch.setattr(model_fixture, "decide", decide)
+    result = investigate(tmp_path, model, 8, steps=3)
+    assert result["status"] == "submitted" and result["turns"] == 3
+    failed = next(h for h in result["history"] if h["result"]["status"] == "error")
+    assert failed["intent"] and "id" not in failed["result"]
+    assert any(failed["callId"] in note["callIds"] and "无法" in note["text"] for note in result["judgments"])
+    assert result["report"]["roots"] == ["action"]
+
+
+@pytest.mark.parametrize("mode, defect", [("enforce", "partial"), ("enforce", "duplicate"), ("observe", "omitted")])
+def test_declaration_gate_per_call(tmp_path, model, monkeypatch, mode, defect):
+    original = model_fixture.decide
+    injected = False
+    retried = False
+
+    def decide(payload):
+        nonlocal injected, retried
+        actions = original(payload)
+        if not isinstance(actions, list):
+            return actions
+        checks = [args for tool, args in actions if tool == "mcp__trace__read"]
+        if not injected and len(checks) == 2:
+            injected = True
+            if defect == "omitted":
+                return [action for action in actions if action[0] != "declare_investigation"]
+            if defect == "duplicate":
+                return [actions[0], *actions]
+            actions[0][1]["intents"].pop()
+        elif injected and not retried and defect == "partial":
+            retried = True
+            messages = payload["messages"]
+            actions = [("mcp__trace__read", {"target": "note", "question": "有无伴随告警？"})]
+            return [("declare_investigation", model_fixture.declare(actions, messages)), *actions]
+        return actions
+
+    monkeypatch.setattr(model_fixture, "decide", decide)
+    result = investigate(tmp_path, model, 2, investigationDeclarations=mode)
+    assert result["status"] == "submitted"
+    checks = [h for h in result["history"] if h["tool"] == "mcp__trace__read"]
+    blocked = [h for h in checks if h["result"]["status"] == "not_executed"]
+    assert len(blocked) == {"partial": 1, "duplicate": 2, "omitted": 0}[defect]
+    assert all("id" not in h["result"] for h in blocked)
+    assert len([h for h in checks if h["check"]["target"] == "action" and h["result"].get("id")]) == 1
+    assert all(h["callId"] not in j["callIds"] for h in blocked for j in result["judgments"])
+    assert result["investigationNotices"]
+
+
+def test_report_waits_for_other_calls_in_batch(tmp_path, model, monkeypatch):
+    original = model_fixture.decide
+    mixed = False
+
+    def decide(payload):
+        nonlocal mixed
+        actions = original(payload)
+        if not mixed and isinstance(actions, list) and any(tool == "submit_report" for tool, _ in actions):
+            mixed = True
+            extra = ("mcp__trace__read", {"target": "note", "question": "复核有无伴随告警？"})
+            targets = [actions[-1], extra]
+            return [("declare_investigation", model_fixture.declare(targets, payload["messages"])), *targets]
+        return actions
+
+    monkeypatch.setattr(model_fixture, "decide", decide)
+    result = investigate(tmp_path, model, 2)
+    assert result["status"] == "submitted"
+    assert any(n["blocked"] and "先处理其他调用" in n["message"] for n in result["investigationNotices"])
+    extra = result["history"][-1]
+    assert extra["check"]["target"] == "note" and extra["result"]["id"]
+    assert any(extra["callId"] in note["callIds"] for note in result["judgments"])
+
+
+def test_strict_schema_required_only_when_declarations_enabled(tmp_path, model):
+    settings = Settings()
+    provider = deepcopy(settings.cfg["provider"])
+    provider.update(baseURL=f"http://127.0.0.1:{model.server_port}/v1", compat={"supportsStrictMode": False})
+    denied = investigate(tmp_path, model, 2, provider=provider)
+    assert denied["status"] == "strict_tool_unsupported"
+    allowed = investigate(tmp_path, model, 2, provider=provider, investigationDeclarations="off")
+    assert allowed["status"] == "submitted"
+    assert "declare_investigation" not in {t["function"]["name"] for t in model.record[-1]["tools"]}
+    assert not allowed.get("judgments")
+
+
+def test_report_with_two_roots_and_legacy_v2(chain):
+    report = deepcopy(chain["report"])
+    report.pop("categoryCatalogVersion")
+    report.update(links=[], roots=["intent", "action"])
+    for item in report["findingCategories"]:
+        item.pop("name")
+    status, accepted = accept(report, chain["history"], chain["snapshot"], Settings().category_catalog())
+    assert status == "submitted" and accepted["roots"] == ["intent", "action"]
+    v2 = dict(report, version=2, rootCategories=[
+        dict(rootId="intent", categoryId="routing"), dict(rootId="action", categoryId="execution"),
+    ])
+    v2.pop("findingCategories")
+    assert validate(v2, chain["history"], chain["snapshot"]) == "submitted"
 
 
 def test_batch_connections_and_catalog_pinning(tmp_path, model, monkeypatch):
@@ -326,13 +485,15 @@ def test_batch_connections_and_catalog_pinning(tmp_path, model, monkeypatch):
         b = completed(client,path)
         assert (b["provider"], b["model"])==("second","second-model")
         report = b["items"][0]["result"]["report"]
-        assert report["categoryCatalogVersion"]==first_revision and report["rootCategories"][0]["name"]=="分发错误"
+        assert report["categoryCatalogVersion"] == first_revision
+        assert next(c["name"] for c in report["findingCategories"] if c["findingId"] == "intent") == "分发错误"
         rows = client.get(path+"/export").text
         assert json.loads(rows)["model"]=="second-model"
         assert "synthetic-secret" not in rows and "baseURL" not in rows
         bid = client.post("/api/batches", headers=headers, content=payload).json()["id"]
         b = completed(client,"/api/batches/"+bid)
-        assert b["items"][0]["result"]["report"]["rootCategories"][0]["name"]=="更新后的分发类别"
+        assert next(c["name"] for c in b["items"][0]["result"]["report"]["findingCategories"]
+                    if c["findingId"] == "intent") == "更新后的分发类别"
     assert any(record.get("extra_body")=={"enable_thinking":False} for record in model.record if record["model"]=="second-model")
     assert any(record.get("enable_thinking") is False for record in model.record if record["model"]=="first-model")
 
@@ -374,10 +535,12 @@ def test_builtin_responses_connection_roundtrips_native_tools(tmp_path, monkeypa
     try:
         result = investigate(tmp_path, None, 1,
             providers={"openai":dict(apiKeyEnv="KEY", baseURL=f"http://127.0.0.1:{server.server_port}/v1",
+                                     compat={"supportsStrictMode": True},
                                      models=[dict(id="gpt-4.1", contextWindow=64000)])},
             defaultModel=dict(provider="openai",model="gpt-4.1"))
         assert result["status"]=="submitted" and result["report"]["roots"]==["intent"]
         assert all(path=="/v1/responses" for path,_ in server.record)
+        assert next(t for t in server.record[0][1]["tools"] if t["name"] == "declare_investigation")["strict"] is True
         assert any(item.get("type")=="function_call_output" for _, req in server.record for item in req["input"])
     finally:
         server.shutdown()
@@ -451,10 +614,13 @@ def test_presentation_matches_content_and_keeps_original():
 def test_category_unknown_and_skill_boundary(tmp_path, model, monkeypatch, chain):
     report = deepcopy(chain["report"])
     report.pop("categoryCatalogVersion")
-    report["rootCategories"] = [{"rootId":"intent","categoryId":None}]
+    for item in report["findingCategories"]:
+        item.pop("name")
+    root = next(item for item in report["findingCategories"] if item["findingId"] == "intent")
+    root["categoryId"] = None
     with pytest.raises(ValueError, match="类别待确认"):
         accept(report,chain["history"],chain["snapshot"],Settings().category_catalog())
-    report["rootCategories"][0]["reason"] = "缺少可区分依据"
+    root["reason"] = "缺少可区分依据"
     assert accept(report,chain["history"],chain["snapshot"],Settings().category_catalog())[0]=="submitted"
     original = model_fixture.decide
 

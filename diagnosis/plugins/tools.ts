@@ -82,7 +82,7 @@ async function readResource(args: ResourceRead | undefined, roots: string[], ski
   }
 }
 
-export function registerTools(ctx, settings, checks: Map<string, string | undefined>, skills: Map<string, string>,
+export function registerTools(ctx, settings, skills: Map<string, string>,
   correction: (callId: string, message: string) => void) {
   ctx.tools.register({
     name: 'submit_report', host: 'independent', description: '提交最终归因报告。仅校验通过时结束调查。',
@@ -99,28 +99,6 @@ export function registerTools(ctx, settings, checks: Map<string, string | undefi
       }
       exec.concludeTurn()
       return result
-    },
-  } satisfies ToolDefinition)
-  ctx.tools.register({
-    name: 'record_judgment', host: 'independent',
-    description: '按需记录实际观测支持、削弱或仍无法区分的判断。可用检查结果中标注的调用号或证据编号关联多项检查。',
-    parameters: { type: 'object', properties: { text: {type: 'string', maxLength: 500},
-      callIds: {type: 'array', items: id, maxItems: 30}, evidenceIds: {type: 'array', items: id, maxItems: 30} },
-    required: ['text'], additionalProperties: false },
-    output: output(() => '已保存阶段性判断。'),
-    async execute(value) {
-      const args = value as {text?: unknown, callIds?: unknown, evidenceIds?: unknown} | undefined
-      const validIds = (list: unknown): list is string[] => Array.isArray(list) && list.length <= 30 && list.every(x => typeof x === 'string')
-      const callIds = args?.callIds ?? []
-      const evidenceIds = args?.evidenceIds ?? []
-      const byEvidence = new Map([...checks].filter(([, evidence]) => evidence).map(([call, evidence]) => [evidence, call]))
-      if (typeof args?.text !== 'string' || !args.text.trim() || args.text.length > 500
-        || !validIds(callIds) || !validIds(evidenceIds) || (!callIds.length && !evidenceIds.length)
-        || callIds.some(call => !checks.has(call)) || evidenceIds.some(evidence => !byEvidence.has(evidence))) {
-        throw new ToolArgsError(['请关联本轮已有的检查或证据，并填写最多 500 字的判断'])
-      }
-      return {text: args.text.trim(), callIds: [...new Set([...callIds, ...evidenceIds.map(evidence => byEvidence.get(evidence))])],
-        evidenceIds: [...new Set(evidenceIds)]}
     },
   } satisfies ToolDefinition)
   if (settings.skills.length) ctx.tools.register({

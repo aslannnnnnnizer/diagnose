@@ -1,11 +1,13 @@
 {
   "preparation": "prepare.py",
   "categoryCatalog": "categories.json",
+  "investigationDeclarations": "enforce",
   "model": "demo",
   "provider": {
     "api": "openai-completions",
     "apiKeyEnv": "EXAMPLE_KEY",
     "baseURL": "http://127.0.0.1:1/v1",
+    "compat": {"supportsStrictMode": true},
     "retryPolicy": {
       "mode": "normal",
       "maxRetries": 0

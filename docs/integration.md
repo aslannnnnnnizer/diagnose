@@ -43,7 +43,19 @@ skills 列表放受信任的技能根目录，子目录提供带 name、descript
 
 Chat Completions 连接可用 `requestBodyExtras` 追加请求体字段。例如 `{"enable_thinking":false}` 发送顶层键，`{"extra_body":{"enable_thinking":false}}` 发送嵌套对象。采用网关实际需要的结构。框架保留模型、消息、工具和流式参数的控制权。密钥由服务环境提供，内部 `compaction` 和 `pruner` 可覆盖原生策略。
 
-类别目录可用 `categoryCatalog` 指向部署侧 JSON，格式见 [合成目录](../examples/categories.json)。创建批次时保存当时的目录及其内容版本，旧结果使用保存的类别名称。模型通过 `submit_report` 提交 [新版报告](../diagnosis/schemas/report-v2.json)，通过 `record_judgment` 保存阶段判断及关联的证据编号。
+错误类别目录可用 `categoryCatalog` 指向部署侧 JSON，格式见 [合成目录](../examples/categories.json)。内部提供各类别的稳定编号、正式名称和简短判据。创建批次时保存当时的目录及其内容版本。模型通过 `submit_report` 提交 [v3 报告](../diagnosis/schemas/report-v3.json)，给每项已核实发现标类别，用 `roots` 单独标记根因。
+
+### 调查声明接入
+
+在部署配置里设置 `investigationDeclarations`。旧配置默认 `off`，沿用基本取证与报告流程。设置 `observe` 后，记录声明缺项并继续执行。设置 `enforce` 后，受管取证缺少理由或仍有前次取证缺判断时返回未执行。在这两种开启模式下，如果提交报告的回复也安排了新查询，则先处理查询并暂缓提交。已放行的调用保持其执行结果。
+
+`declare_investigation` 使用原生工具参数承载两组记录。`intents[].calls` 是本次回复里除声明外的工具调用序号，从 1 开始。`assessments[]` 通过 `callIds` 或 `evidenceIds` 引用已返回的检查。按服务器 `sources.kind = execution` 划定受管取证，Skill、判据和参考工具的说明可选。内部工具的参数和结果约定可沿用。
+
+开启 `observe` 或 `enforce` 前，使用实际模型和网关核对两点。第一，实际请求中声明工具启用了严格 Schema，网关确实按该模式解码。兼容 Chat Completions 或 Responses 的网关可能需要在连接的 `compat` 里显式设定 `supportsStrictMode: true`，Anthropic Messages 对应 `supportsStrictTools`，只对已验证支持的网关开启。第二，模型可以在同一条回复先调用声明，再调用取证工具或提交报告。先用 `observe` 检查缺项和格式稳定性，再切换到 `enforce`，复核漏写带来的重试和预算影响。
+
+最终在内部用同一条实际样本核对会话、调查过程、归因报告和 JSONL 导出。核对查前理由、缺失或失败取证的判断、根因与其他发现的类别，以及证据引用。框架的合成用例验证协议及执行行为，语义准确性以内部复核为准。
+
+调查过程默认展示查前理由、结果摘要和查后判断。调用参数及预设判断条件可展开查看，完整观测可点证据编号复查。工具开始执行便保存调用和来由，调查结束时尚未返回的调用标为已中断。
 
 ## 4　日志解析器
 
@@ -59,10 +71,10 @@ viewer 设为内部页面的固定 HTTP(S) URL，建议独立来源。参考 [vi
 
 先用 demo.json 的合成工具和本地端点运行自动测试。再用内部模型配合合成准备模块、MCP 与技能单独验证 Provider，随后依次替换准备模块和 Trace 服务，核对证据是否可回查，最后加入知识库和解析页。固定内部配置版本、框架提交及快照做新旧版对照。
 
-## 6　从 v1 迁移
+## 6　迁移
 
 停服备份数据目录后启动新版。SQLite 自动加入批次选择字段，已有报告继续按原版本读取。仍可使用旧 `provider` 和 `model` 配置，新版本会将它们用作默认连接。旧批次首次重新执行时按当前默认连接绑定，之后沿用已保存的选择。新批次重试时若连接定义已变更，需要恢复原定义或另建批次。服务端环境变量中的密钥可以独立轮换。
 
 批次配置用于调度。样本进入调查后，`result.provider` 和 `result.model` 记录本次调查使用的连接和模型。JSONL 导出的行级 `provider` 和 `model` 取自该行结果，无法确定来源的历史记录省略这两个字段。
 
-如内部业务提示仍要求模型输出一段自由文本 JSON，应同步迁移为调用 `submit_report`。原有准备模块仍可使用，判词展示函数和类别目录按业务需要接入。旧报告原样回看，新增类别、阶段判断和裁剪标记以实际记录为准。
+从 v2 升级时，下游导出消费者按 `result.report.version` 读取。v2 的 `rootCategories[].rootId` 关联根因。v3 的 `findingCategories[].findingId` 关联任意发现，结合 `roots` 可筛出根因及其类别。旧报告与已保存的 `judgments` 继续原样读取，无需改写数据库。清理内部提示中对 `record_judgment` 或旧提交格式的要求，开启调查声明时改用 `declare_investigation`。
