@@ -85,7 +85,7 @@ async function readResource(args: ResourceRead | undefined, roots: string[], ski
 export function registerTools(ctx, settings, skills: Map<string, string>,
   correction: (callId: string, message: string) => void) {
   ctx.tools.register({
-    name: 'submit_report', host: 'independent', description: '提交最终归因报告。仅校验通过时结束调查。',
+    name: 'submit_report', host: 'independent', description: '提交实际调查后的最终归因报告。证据不足时保留已核实发现和不确定性，填写 roots=[] 及具体 gaps，同样可以有效完成调查。按反馈修正报告，校验通过时结束调查。',
     parameters: { type: 'object', properties: { report: settings.reportSchema }, required: ['report'], additionalProperties: false },
     output: output(() => '报告已通过校验。'),
     async execute(args, exec) {

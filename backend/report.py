@@ -1,5 +1,6 @@
 import re
-from graphlib import TopologicalSorter
+from graphlib import CycleError, TopologicalSorter
+from itertools import islice
 from jsonschema import Draft202012Validator
 from .settings import ROOT, read
 
@@ -53,38 +54,91 @@ def interrupt_observations(history):
             entry["result"] = {"status": "interrupted", "reason": "调查已中断，未取得工具结果"}
 
 
+def reject_issues(issues):
+    if not issues:
+        return
+    lines = []
+    size = 0
+    for issue in issues:
+        if len(lines) >= 8 or size + len(issue) > 2200:
+            break
+        lines.append(issue)
+        size += len(issue) + 1
+    if len(lines) < len(issues):
+        lines.append("还有未列出的校验问题，请修复以上问题后重新提交。")
+    raise ValueError("\n".join(lines))
+
+
+def schema_issue(error):
+    field = ".".join(map(str, error.absolute_path)) or "report"
+    if error.validator == "required":
+        missing = [key for key in error.validator_value if key not in error.instance]
+        detail = "缺少必填字段 " + "、".join(missing)
+    elif error.validator == "additionalProperties":
+        detail = "只允许字段 " + "、".join(error.schema.get("properties", {}))
+    else:
+        detail = f"须满足 {error.validator}={error.validator_value}"
+    return f"{field} {detail}"
+
+
 def validate(report, history, snapshot):
     version = report.get("version") if isinstance(report, dict) else None
     schema = validators[version] if type(version) is int and version in validators else validators[3]
-    invalid = next(schema.iter_errors(report), None)
-    if invalid is not None:
-        field = ".".join(map(str, invalid.absolute_path)) or "report"
-        raise ValueError(f"{field} 不符合报告格式（{invalid.validator}）")
+    reject_issues([schema_issue(error) for error in islice(schema.iter_errors(report), 9)])
     refs = {h["result"]["id"] for h in history if h["kind"]=="execution"
             and h["result"].get("status")=="ok" and h["result"].get("snapshot")==snapshot
             and h["result"].get("id")}
     nodes = {f["id"]:f for f in report["findings"]}
     if len(nodes) != len(report["findings"]):
-        raise ValueError("duplicate finding")
+        raise ValueError("findings.id 必须唯一，请为各发现使用独立编号并同步更新 links 和 roots")
+    finding_issues = []
     for f in nodes.values():
         missing = set(f["evidence"]) - refs
         if missing:
-            raise ValueError(f"发现 {f['id']} 引用了本轮不可用的证据 {min(missing)}")
+            finding_issues.append(f"发现 {f['id']} 引用了本轮不可用的证据 {min(missing)}；请使用本快照已取得的执行证据，无法核实的内容写入 gaps")
     graph = {k:set() for k in nodes}
-    for link in report["links"]:
+    link_issues = []
+    for i, link in enumerate(report["links"]):
         a,b = link["from"],link["to"]
         proof = set(link["evidence"])
-        if a not in nodes or b not in nodes or a in graph[b]:
-            raise ValueError("bad edge")
-        if not proof <= refs or any(not proof.intersection(nodes[k]["evidence"]) for k in (a,b)):
-            raise ValueError("unsupported link")
+        name = f"links[{i}] {a} → {b}"
+        if a not in nodes or b not in nodes:
+            link_issues.append(f"{name} 引用了不存在的发现，请修正发现编号或移除不成立的边")
+            continue
+        if a in graph[b]:
+            link_issues.append(f"{name} 重复声明了同一因果边，请合并重复关系")
+            continue
         graph[b].add(a)
-    TopologicalSorter(graph).prepare()
+        missing = proof - refs
+        uncovered = [k for k in (a,b) if not proof.intersection(nodes[k]["evidence"])]
+        causes = []
+        if missing:
+            causes.append(f"引用了本轮不可用的证据 {min(missing)}")
+        for k in uncovered:
+            available = sorted(set(nodes[k]["evidence"]) & refs)
+            example = f"（该发现的有效证据如 {available[0]}）" if available else "（该发现暂无可用证据）"
+            causes.append(f"缺少发现 {k} 一端的证据{example}")
+        if causes:
+            link_issues.append(f"{name}：{'；'.join(causes)}。仅在有真实传播依据时补入相应证据，否则删除该边并保留已核实发现")
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError:
+        link_issues.insert(0, "links 中存在因果环，请核对传播方向并移除无法证实的关系")
+    root_issues = []
     for root in report["roots"]:
-        if root not in nodes or graph[root] or nodes[root]["impact"]!="supported":
-            raise ValueError("unsupported root")
+        if root not in nodes:
+            root_issues.append(f"roots 中的 {root} 不是已列出的发现")
+            continue
+        if graph[root]:
+            root_issues.append(f"roots 中的 {root} 存在声明的上游发现 {min(graph[root])}，请核对传播证据和根因位置")
+        if nodes[root]["impact"]!="supported":
+            root_issues.append(f"roots 中的 {root} 的 impact={nodes[root]['impact']}，只有影响已得到执行证据支持的发现才能作为确认根因；保留原有不确定性并从 roots 移除该发现")
     if not report["roots"] and not report["gaps"]:
-        raise ValueError("missing gap")
+        root_issues.append("roots 为空时 gaps 必须记录尚缺的证据或无法确认根因的具体原因")
+    if root_issues:
+        root_issues[0] += "。若没有可确认的根因，保留已核实发现，填写 roots=[] 及具体 gaps，insufficient 同样是有效完成状态"
+    groups = (root_issues, link_issues, finding_issues)
+    reject_issues([group[0] for group in groups if group] + [issue for group in groups for issue in group[1:]])
     return "submitted" if report["roots"] else "insufficient"
 
 

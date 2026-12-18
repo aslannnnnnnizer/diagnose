@@ -96,7 +96,7 @@ export class InvestigationDeclarations {
   tool(): ToolDefinition {
     return {
       name: declarationTool, host: 'independent',
-      description: '按需记录已有观测带来的新判断。每条判断至少关联一项尚未记录判断的执行检查，可同时引用之前的检查。',
+      description: '每轮收到新的执行取证结果后优先记录查后判断，尽量覆盖所有尚未判断的检查。每条判断至少关联一项新检查，可合并多项检查；缺失或失败也须说明还无法确认什么。',
       parameters: declarationSchema,
       output: {
         schema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'], additionalProperties: false },

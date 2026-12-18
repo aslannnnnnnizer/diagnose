@@ -324,6 +324,47 @@ def test_report_correction_and_budget(tmp_path, model, monkeypatch):
     assert unsubmitted["status"]=="invalid_report" and unsubmitted["history"] and unsubmitted["corrections"]
 
 
+def test_report_feedback_preserves_uncertain_findings(tmp_path, model, monkeypatch):
+    original = model_fixture.decide
+    rejected = None
+
+    def decide(payload):
+        nonlocal rejected
+        actions = original(payload)
+        if not isinstance(actions, list) or not any(name == "submit_report" for name, _ in actions):
+            return actions
+        report = next(args["report"] for name, args in actions if name == "submit_report")
+        if rejected is None:
+            for finding in report["findings"]:
+                finding["impact"] = "uncertain"
+            edge = report["links"][0]
+            edge["evidence"] = next(f["evidence"] for f in report["findings"] if f["id"] == edge["from"])
+            rejected = deepcopy(report)
+        else:
+            feedback = "\n".join(str(message["content"]) for message in payload["messages"] if message["role"] == "tool")
+            assert "links[0]" in feedback and "缺少发现 action 一端的证据" in feedback
+            assert "impact=uncertain" in feedback and "roots=[]" in feedback and "insufficient" in feedback
+            report.update(deepcopy(rejected))
+            report["links"] = report["links"][1:]
+            report["roots"] = []
+            report["gaps"] = ["现有执行观测无法确认这些偏差对问题的影响"]
+        return actions
+
+    monkeypatch.setattr(model_fixture, "decide", decide)
+    result = investigate(tmp_path, model, 1)
+    assert result["status"] == "insufficient" and len(result["corrections"]) == 1
+    assert result["report"]["findings"] == rejected["findings"]
+    assert result["report"]["links"] == rejected["links"][1:]
+    assert result["report"]["roots"] == [] and result["report"]["gaps"]
+
+    malformed = deepcopy(rejected)
+    malformed.pop("gaps")
+    malformed["summary"] = ""
+    with pytest.raises(ValueError) as error:
+        validate(malformed, result["history"], result["snapshot"])
+    assert "summary" in str(error.value) and "gaps" in str(error.value)
+
+
 def test_dynamic_declarations_and_failed_check(tmp_path, model, monkeypatch):
     step = 0
 
