@@ -94,6 +94,7 @@ interface PiAiSnapshot {
 /** Constructor options for {@link PiAiAdapter}: the two resolution hooks the plugin owns. */
 export interface PiAiAdapterOptions {
   requiredStrictTools?: () => readonly string[]
+  preferredStrictTools?: () => readonly string[]
   /** Current validated profiles by provider route; called once per operation. */
   profiles: () => ReadonlyMap<string, ResolvedPiAiProviderProfile>
   /**
@@ -523,18 +524,27 @@ export class PiAiAdapter extends LlmAdapter {
         this.config.onThinkingOmitted?.({ provider: options.provider, model: options.model, count })
       })
       const strictTools = this.config.requiredStrictTools?.() ?? []
-      if (context.tools?.some(tool => strictTools.includes(tool.name))) {
-        // These SDK transports implement strict JSON Schema and honor the require setting.
+      const preferredTools = this.config.preferredStrictTools?.() ?? []
+      const requiresStrict = context.tools?.some(tool => strictTools.includes(tool.name))
+      if (requiresStrict || context.tools?.some(tool => preferredTools.includes(tool.name))) {
+        // These SDK transports implement strict JSON Schema and honor the sampling preference.
         const strictApis: readonly string[] = [
           'openai-completions', 'openai-responses', 'azure-openai-responses', 'openai-codex-responses',
           'anthropic-messages', 'bedrock-converse-stream', 'mistral-conversations', 'google-generative-ai', 'google-vertex',
         ]
         if (!strictApis.includes(model.api)) {
-          throw LlmError.fromFailure(strictToolFailure)
+          if (requiresStrict) throw LlmError.fromFailure(strictToolFailure)
+        } else {
+          context.tools = context.tools?.map(tool => {
+            if (strictTools.includes(tool.name)) {
+              return { ...tool, constrainedSampling: { type: 'json_schema', strict: 'require' } }
+            }
+            if (preferredTools.includes(tool.name)) {
+              return { ...tool, constrainedSampling: { type: 'json_schema', strict: 'prefer' } }
+            }
+            return tool
+          })
         }
-        context.tools = context.tools.map(tool => strictTools.includes(tool.name)
-          ? { ...tool, constrainedSampling: { type: 'json_schema', strict: 'require' } }
-          : tool)
       }
       // The last response decides: pi-ai reports each one, and a call it
       // resends ends on the response to the request it sent last.

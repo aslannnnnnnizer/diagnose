@@ -296,6 +296,7 @@ export function apply(ctx: Context, config: Config): void {
   const adapter = new PiAiAdapter({
     profiles,
     requiredStrictTools: () => config.requiredStrictTools.get(),
+    preferredStrictTools: () => config.preferredStrictTools.get(),
     resolveApiKey,
     auth,
     prepareHeaders: (request, headers) => ctx.waterfall('llm-pi-ai/request-headers', request, headers, () => headers),

@@ -49,9 +49,9 @@ Chat Completions 连接可用 `requestBodyExtras` 追加请求体字段。例如
 
 在部署配置里设置 `investigationDeclarations`。旧配置默认 `off`，沿用基本取证与报告流程。设置 `observe` 后，记录声明缺项并继续执行。设置 `enforce` 后，受管取证缺少理由或仍有前次取证缺判断时返回未执行。在这两种开启模式下，如果提交报告的回复也安排了新查询，则先处理查询并暂缓提交。已放行的调用保持其执行结果。
 
-`declare_investigation` 使用原生工具参数承载两组记录。`intents[].calls` 是本次回复里除声明外的工具调用序号，从 1 开始。`assessments[]` 通过 `callIds` 或 `evidenceIds` 引用已返回的检查。按服务器 `sources.kind = execution` 划定受管取证，Skill、判据和参考工具的说明可选。内部工具的参数和结果约定可沿用。
+`declare_investigation` 使用原生工具参数承载两组记录。`intents[].calls` 是本次回复里除声明外的工具调用序号，从 1 开始。`assessments[]` 通过 `callIds` 或 `evidenceIds` 引用已返回的检查。工具结果中的 `DIAGNOSE_CHECK_ID` 优先使用本次调查内的稳定短编号（如 `C01`），旧原生调用号仍可使用。框架将有效引用关联到原生调用号，部分无效引用仅产生提示，全无效时拒绝该判断。按服务器 `sources.kind = execution` 划定受管取证，Skill、判据和参考工具的说明可选。内部工具的参数和结果约定可沿用。
 
-开启 `observe` 或 `enforce` 前，使用实际模型和网关核对两点。第一，实际请求中声明工具启用了严格 Schema，网关确实按该模式解码。兼容 Chat Completions 或 Responses 的网关可能需要在连接的 `compat` 里显式设定 `supportsStrictMode: true`，Anthropic Messages 对应 `supportsStrictTools`，只对已验证支持的网关开启。第二，模型可以在同一条回复先调用声明，再调用取证工具或提交报告。先用 `observe` 检查缺项和格式稳定性，再切换到 `enforce`，复核漏写带来的重试和预算影响。
+`observe` 优先使用严格 Schema 解码，连接不支持时可继续调查。`enforce` 要求支持严格解码。兼容 Chat Completions 或 Responses 的网关可能需要在连接的 `compat` 里显式设定 `supportsStrictMode: true`，Anthropic Messages 对应 `supportsStrictTools`，只对已验证支持的网关开启。使用实际模型和网关核对严格解码是否生效，以及模型能否在同一条回复先调用声明，再调用取证工具或提交报告。先用 `observe` 检查缺项和格式稳定性，再切换到 `enforce`，复核漏写带来的重试和预算影响。
 
 最终在内部用同一条实际样本核对会话、调查过程、归因报告和 JSONL 导出。核对查前理由、缺失或失败取证的判断、根因与其他发现的类别，以及证据引用。框架的合成用例验证协议及执行行为，语义准确性以内部复核为准。
 
@@ -78,3 +78,5 @@ viewer 设为内部页面的固定 HTTP(S) URL，建议独立来源。参考 [vi
 批次配置用于调度。样本进入调查后，`result.provider` 和 `result.model` 记录本次调查使用的连接和模型。JSONL 导出的行级 `provider` 和 `model` 取自该行结果，无法确定来源的历史记录省略这两个字段。
 
 从 v2 升级时，下游导出消费者按 `result.report.version` 读取。v2 的 `rootCategories[].rootId` 关联根因。v3 的 `findingCategories[].findingId` 关联任意发现，结合 `roots` 可筛出根因及其类别。旧报告与已保存的 `judgments` 继续原样读取，无需改写数据库。清理内部提示中对 `record_judgment` 或旧提交格式的要求，开启调查声明时改用 `declare_investigation`。
+
+新版调查声明的工具输入字段及 v3 报告保持兼容。内部提示可改为要求逐字复制 `DIAGNOSE_CHECK_ID` 的短编号。已保存或导出的 `judgments.callIds` 仍是原生工具调用号，现有数据无需迁移。`observe` 可使用不支持严格解码的连接，切换 `enforce` 前仍需确认网关支持。

@@ -25,6 +25,7 @@ export function monitor(settings) {
       : toolPolicy(tool)?.kind === 'execution' ? 'execution' : 'reference'
     const mode = settings.declarations
     const declarations = mode === 'observe' || mode === 'enforce' ? new InvestigationDeclarations(mode, emit) : undefined
+    const checkMarker = (callId: string) => checkPrefix + (declarations?.reference(callId) ?? callId)
     const callRecord = exec => {
       const tool = exec.name
       const policy = toolPolicy(tool)
@@ -63,8 +64,8 @@ export function monitor(settings) {
       }
       if (['compaction/prune','compaction/summary'].includes(event.type)) {
         emit({type:'checkpoint',phase:event.type})
+        refreshReferences=true
       }
-      if (event.type === 'compaction/summary') refreshReferences=true
     })
     ctx.on('agent/pre-step',async (event,next)=>{
       if(event.step>settings.steps) {
@@ -79,7 +80,7 @@ export function monitor(settings) {
       if (!callIds?.length) return decision
       const reminder = createUserMessage({
         source: { kind: 'diagnose-pending-assessments' },
-        content: [{type:'text', text:'上下文已经压缩。引用下列尚未记录判断的调用号。缺少支持材料时请如实说明。\n待判断取证调用号 '+callIds.join(' ')}],
+        content: [{type:'text', text:'引用下列尚未记录判断的检查编号。缺少支持材料时请如实说明。\n待判断取证调用号 '+callIds.join(' ')}],
       })
       return {...decision, messages:[...decision.messages, reminder]}
     },{prepend:true})
@@ -93,7 +94,7 @@ export function monitor(settings) {
       const decision = await next()
       if (decision.kind !== 'accept' || 'value' in decision || exec.name === declarationTool || exec.name === reportTool ||
           (!declarations && !source(exec.name))) return decision
-      return {...decision, content: [...decision.content ?? result.content, {type:'text', text:`${checkPrefix}${exec.callId}`}]}
+      return {...decision, content: [...decision.content ?? result.content, {type:'text', text:checkMarker(exec.callId)}]}
     })
     ctx.on('tools/result',(exec,result)=>{
       const tool=exec.name
@@ -114,7 +115,7 @@ export function monitor(settings) {
       const policy=toolPolicy(tool)
       let observation
       if(policy && !result.isError){
-        const text=result.content.filter(b=>b.type==='text'&&!b.text.startsWith(checkPrefix+exec.callId)).map(b=>b.text).join('')
+        const text=result.content.filter(b=>b.type==='text'&&b.text!==checkMarker(exec.callId)).map(b=>b.text).join('')
         try {observation=result.value?.structuredContent??JSON.parse(text)} catch {}
       }
       const record={...callRecord(exec),phase:'finished' as const,error:result.isError,blocked,
@@ -128,7 +129,13 @@ export function monitor(settings) {
         observation.value !== '' && !(Array.isArray(observation.value) && !observation.value.length) &&
         !(typeof observation.value === 'object' && !Object.keys(observation.value).length) &&
         typeof observation.truncated === 'boolean' && typeof observation.redacted === 'boolean' ? observation.id : undefined
-      if (!blocked) declarations?.complete(exec.callId, evidenceId, policy?.kind === 'execution')
+      if (!blocked && declarations) {
+        declarations.complete(exec.callId, evidenceId, policy?.kind === 'execution')
+        // Some native failures settle before post-execute and have no check marker.
+        if (policy?.kind === 'execution' && !result.content.some(b=>b.type==='text'&&b.text===checkMarker(exec.callId))) {
+          refreshReferences=true
+        }
+      }
       recordObservation(record)
     })
   }}

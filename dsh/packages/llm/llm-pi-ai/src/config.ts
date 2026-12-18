@@ -273,6 +273,8 @@ export interface Config {
   providers: Volatile<Record<string, PiAiProviderProfile>>
   /** Tool names that must use JSON Schema constrained sampling when declared. */
   requiredStrictTools: Volatile<string[]>
+  /** Tool names that use strict sampling when supported. */
+  preferredStrictTools: Volatile<string[]>
 }
 
 /** Plain options accepted by the provider resolver. */
@@ -420,6 +422,7 @@ const profile = z.object({
 export const Config = z.object({
   providers: z.dict(profile).default({}).volatile(),
   requiredStrictTools: z.array(z.string()).default([]).volatile(),
+  preferredStrictTools: z.array(z.string()).default([]).volatile(),
 })
 
 /** Field schemas of one route's profile, which an entry of the `providers` dict and a provider row share. */
