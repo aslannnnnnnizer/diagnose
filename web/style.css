@@ -151,7 +151,6 @@ dialog.wide{width:min(1100px,94vw)}
 .content .chain{margin-left:0;margin-right:0}
 .report-conclusions ul{margin:.45rem 0;padding-left:1.35rem}
 .report-conclusions li{margin:.3rem 0}
-.step-intent strong{margin-right:6px}
 .step-body .judgment{margin:8px 0 0}
 .block pre.proof-text{max-height:min(64dvh,720px);line-height:1.55}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:10px 20px;color:white;background:#27334d;border-radius:10px;z-index:9}

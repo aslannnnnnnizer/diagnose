@@ -20,8 +20,7 @@ const config = {
   'agent-default-model': { provider:settings.providerId, model:settings.model },
   'llm-pi-ai': {
     providers:{[settings.providerId]:settings.provider},
-    requiredStrictTools: settings.declarations === 'enforce' ? ['declare_investigation'] : [],
-    preferredStrictTools: settings.declarations === 'observe' ? ['declare_investigation'] : [],
+    preferredStrictTools: ['observe', 'enforce'].includes(settings.declarations) ? ['declare_investigation'] : [],
   },
   'session-persistence-jsonl':{root:resolve('sessions')},
   'storage-json':{root:resolve('storage')},

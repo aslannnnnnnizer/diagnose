@@ -162,22 +162,23 @@ function steps(run) {
     }[result.status] ?? '不可用')
     const judgments = (notes.get(i) ?? []).map(({judgment,indexes})=>`<div class="judgment"><b>判断</b> ${esc(judgment.text)}
       ${refs(judgment.evidenceIds)}${indexes.length>1?` <span class="note">关联检查 ${indexes.map(n=>n+1).join('、')}</span>`:''}</div>`).join('')
-    const displayIntent = h.intent || (kind==='execution' && run.investigationDeclarations && run.investigationDeclarations!=='off')
+    const audited = kind==='execution' && run.investigationDeclarations && run.investigationDeclarations!=='off'
+    const purpose = (typeof check.question==='string' && check.question.trim()) || h.intent
     const observation = result.value ?? result.reason ?? ''
     const observationText = typeof observation === 'string' ? observation : JSON.stringify(observation)
     const observed = short(observationText, 180)
     const {if_yes, if_no, ...args} = check
     const hasAssessment = (run.judgments ?? []).some(judgment=>judgment.callIds.includes(h.callId))
-    const awaitingAssessment = displayIntent && kind==='execution' && !hasAssessment &&
+    const awaitingAssessment = audited && !hasAssessment &&
       !['running','interrupted','not_executed'].includes(result.status)
     const expanded = opened.has(h.callId)
     return `<div class="step">
     <div class="step-title">
-      <span class="num">${i+1}</span><strong>${esc(check.question || check.name || check.path || tool)}</strong><code class="target">${esc(check.target || (kind==="rule"?"业务判据":kind==="history"?"历史参考":"执行"))}</code>
+      <span class="num">${i+1}</span><strong>${esc(purpose || check.name || check.path || tool)}</strong><code class="target">${esc(check.target || check.topic || (kind==="rule"?"业务判据":kind==="history"?"历史参考":"执行"))}</code>
       <span class="spacer"></span><span class="badge ${result.id||result.status==='loaded'?'ok':'warn'}">${checkStatus}</span>
     </div>
     <div class="step-body">
-      ${displayIntent?`<p class="step-intent"><strong>为什么查</strong> ${esc(h.intent ?? '未记录')}</p>`:''}
+      ${audited && !purpose?'<p class="note">检查目的未记录</p>':''}
       <div class="observed"><strong>查询结果</strong><pre>${esc(observed)}</pre>
         ${result.id?`<button class="text" data-do="evidence" data-id="${esc(result.id)}">${icon('link',14)}证据 ${esc(result.id)}</button>`:''}</div>
       ${clipping(h,run)}
@@ -186,6 +187,7 @@ function steps(run) {
         aria-controls="check-details-${i}">调用细节 ${icon('down',14)}</button>
       <div class="step-details" id="check-details-${i}" ${expanded?'':'hidden'}>
         <code class="muted">${esc(tool)}</code>
+        ${h.intent && h.intent!==purpose?`<p>${esc(h.intent)}</p>`:''}
         ${Object.keys(args).length?`<pre>${esc(display(args))}</pre>`:''}
         ${if_yes || if_no ? `<div class="branches"><div><span>若是</span>${esc(if_yes)}</div><div><span>若否</span>${esc(if_no)}</div></div>`:''}
         ${!result.id && observed!==observationText?`<pre>${esc(display(observation))}</pre>`:''}

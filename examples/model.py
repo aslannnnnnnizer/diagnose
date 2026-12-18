@@ -108,24 +108,14 @@ def choose_actions(payload):
     return [("submit_report", dict(report=report))]
 
 
-def declare(actions, messages):
-    intents = []
-    purposes = {
-        "action": "区分下发指令偏差和设备端执行偏差",
-        "note": "核实是否存在需要单独记录的伴随告警",
-        "service": "确认实际调用方，以判断偏差位于分发还是工具映射",
-        "intent": "核实偏差是否已经出现在上游意图",
-    }
-    for index, (tool, args) in enumerate(actions, 1):
-        if tool == "mcp__trace__read":
-            intents.append(dict(calls=[index], text=purposes[args["target"]]))
+def declare(messages):
     assessments = []
     for message in reversed(messages):
         text = message.get("content")
         if isinstance(text, list):
             text = "\n".join(item.get("text", "") for item in text)
         if message["role"] == "user" and isinstance(text, str) and "待判断取证调用号" in text:
-            assessments.extend(dict(callIds=[call], evidenceIds=[], text="依据已有观测保留可确认内容，缺失结果仍待核实")
+            assessments.extend(dict(callIds=[call], text="依据已有观测保留可确认内容，缺失结果仍待核实")
                                for call in text.split("待判断取证调用号 ")[-1].split())
             break
         if message["role"] != "tool" or not isinstance(text, str):
@@ -133,18 +123,19 @@ def declare(actions, messages):
         if "调查声明已保存" in text or "有效条目已保存" in text:
             break
         marker = re.search(r"DIAGNOSE_CHECK_ID=(\S+)", text)
-        if marker:
+        if marker and ('"snapshot"' in text or "Error:" in text):
             detail = "未取得这项观测，暂时无法用它区分候选原因" if '"missing"' in text or "Error:" in text else "已阅读本次结果，结合其他执行观测判断偏差位置"
-            assessments.append(dict(callIds=[marker[1]], evidenceIds=[], text=detail))
-    return dict(intents=intents, assessments=assessments)
+            assessments.append(dict(callIds=[marker[1]], text=detail))
+    return dict(assessments=assessments)
 
 
 def decide(payload):
     actions = choose_actions(payload)
     tools = {tool["function"]["name"] for tool in payload.get("tools", [])}
-    if isinstance(actions, list) and "declare_investigation" in tools and any(
-            tool in ("mcp__trace__read", "submit_report") for tool, _ in actions):
-        return [("declare_investigation", declare(actions, payload["messages"])), *actions]
+    if isinstance(actions, list) and "declare_investigation" in tools:
+        declaration = declare(payload["messages"])
+        if declaration["assessments"]:
+            return [("declare_investigation", declaration), *actions]
     return actions
 
 

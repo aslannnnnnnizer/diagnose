@@ -60,11 +60,15 @@ def test_native_session_and_tools(chain,model):
     assert {c["findingId"]: c["name"] for c in chain["report"]["findingCategories"]} == {
         "intent": "分发错误", "service": "分发错误", "action": "执行错误",
     }
-    executions = {h["callId"] for h in chain["history"] if h["kind"] == "execution" and h["intent"]}
+    executions = {h["callId"] for h in chain["history"] if h["kind"] == "execution" and h["check"].get("question")}
     assert len(executions) == 4 and executions <= {cid for j in chain["judgments"] for cid in j["callIds"]}
     wire_tools = {t["function"]["name"]: t["function"] for t in model.record[0]["tools"]}
-    assert wire_tools["declare_investigation"]["strict"] is True
-    assert wire_tools["declare_investigation"]["parameters"]["required"] == ["intents", "assessments"]
+    assert "declare_investigation" not in wire_tools
+    assert "declare_investigation" not in {t["function"]["name"] for t in model.record[1]["tools"]}
+    declaration = next(t["function"] for req in model.record for t in req["tools"] if t["function"]["name"] == "declare_investigation")
+    assert declaration["strict"] is True
+    assert declaration["parameters"]["required"] == ["assessments"]
+    assert declaration["parameters"]["properties"]["assessments"]["items"]["required"] == ["callIds", "text"]
     assert "record_judgment" not in wire_tools
     assert wire_tools["mcp__trace__read"]["strict"] is not True
     assert set(wire_tools["mcp__trace__read"]["parameters"]["properties"]) == {"target", "question", "if_yes", "if_no"}
@@ -320,55 +324,66 @@ def test_report_correction_and_budget(tmp_path, model, monkeypatch):
     assert unsubmitted["status"]=="invalid_report" and unsubmitted["history"] and unsubmitted["corrections"]
 
 
-def test_three_round_declarations_and_failed_check(tmp_path, model, monkeypatch):
+def test_dynamic_declarations_and_failed_check(tmp_path, model, monkeypatch):
+    step = 0
+
     def decide(payload):
+        nonlocal step
+        step += 1
         messages = payload["messages"]
-        tools = [str(m["content"]) for m in messages if m["role"] == "tool"]
-        if not tools:
-            actions = [("skill", {"name": "device-check"}),
-                       ("mcp__trace__read", {"target": "action", "question": "哪项指令实际下发？"})]
-        elif not any("$.device.service" in content for content in tools):
-            actions = [("mcp__trace__read", {"target": "service", "question": "哪个服务发出指令？"}),
-                       ("mcp__trace__read", {"target": "note", "question": "有无伴随告警？"})]
-        else:
-            actions = model_fixture.choose_actions(payload)
-        declaration = model_fixture.declare(actions, messages)
-        if not tools:
-            declaration["assessments"] = "[]"
-            declaration["intents"].append({"calls": [3], "text": "无效序号"})
-        elif not any("$.device.service" in content for content in tools):
+        visible = {t["function"]["name"] for t in payload["tools"]}
+        if step == 1:
+            assert "declare_investigation" not in visible
+            return [("skill", {"name": "device-check"}),
+                    ("mcp__trace__read", {"target": "action", "question": "哪项指令实际下发？"})]
+        if step == 2:
+            assert "declare_investigation" in visible
+            return [("mcp__trace__read", {"target": "service", "question": "哪个服务发出指令？"}),
+                    ("mcp__trace__read", {"target": "note", "question": "有无伴随告警？"})]
+        if step == 3:
+            assert "declare_investigation" in visible
             text = next(m["content"] for m in messages if m["role"] == "tool" and "$.device.action" in str(m["content"]))
             if isinstance(text, list):
                 text = "\n".join(item.get("text", "") for item in text)
             observation = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
             short_id = text.split("DIAGNOSE_CHECK_ID=")[-1].split()[0]
             assert short_id == "C02"
-            assessment = next(j for j in declaration["assessments"] if j["callIds"] == [short_id])
-            assessment.update(callIds=["1"], evidenceIds=[observation["id"], "unknown-proof"])
-            skill_message = next(m for m in messages if m["role"] == "tool" and "DIAGNOSE_CHECK_ID=C01" in str(m["content"]))
-            next(j for j in declaration["assessments"] if j["callIds"] == ["C01"])["callIds"] = [skill_message["tool_call_id"]]
-            declaration["intents"] = json.dumps(declaration["intents"])
-            declaration["assessments"].append({"callIds": None, "evidenceIds": [], "text": "无效条目"})
-        else:
-            declaration["intents"] = None
-        return [("declare_investigation", declaration), *actions]
+            declaration = {"assessments": json.dumps([
+                {"callIds": ["1"], "evidenceIds": [observation["id"], "unknown-proof"], "text": "实际指令存在偏差"},
+                {"callIds": ["C01"], "text": "单独复核技能"},
+                {"callIds": None, "text": "无效条目"},
+                {"callIds": ["C02"], "text": "重新描述旧判断"},
+                {"callIds": ["C02", "C03"], "text": "结合服务与实际指令定位偏差"},
+                {"callIds": ["C04"], "text": "调用失败，无法核实伴随告警"},
+                {"callIds": ["C04"], "text": "改写同一判断"},
+            ])}
+            return [("declare_investigation", declaration)]
+        if step == 4:
+            assert "declare_investigation" not in visible
+            return [("mcp__trace__read", {"target": "intent", "question": "核实意图是否正确"})]
+        if step == 5:
+            assert "declare_investigation" in visible
+            return [("declare_investigation", {"assessments": [{"callIds": ["C05"], "text": "意图选择正确"}]})]
+        assert "declare_investigation" not in visible
+        return model_fixture.choose_actions(payload)
 
     monkeypatch.setattr(model_fixture, "decide", decide)
-    result = investigate(tmp_path, model, 8, steps=3)
-    assert result["status"] == "submitted" and result["turns"] == 3
+    result = investigate(tmp_path, model, 8, steps=6)
+    assert result["status"] == "submitted" and result["turns"] == 6
     failed = next(h for h in result["history"] if h["result"]["status"] == "error")
-    assert failed["intent"] and "id" not in failed["result"]
+    assert failed["check"]["question"] and "id" not in failed["result"]
     assert any(failed["callId"] in note["callIds"] and "无法" in note["text"] for note in result["judgments"])
     action = next(h for h in result["history"] if h["check"].get("target") == "action")
     assert any(j["callIds"] == [action["callId"]] and j["evidenceIds"] == [action["result"]["id"]] for j in result["judgments"])
-    assert any(result["history"][0]["callId"] in j["callIds"] for j in result["judgments"])
-    assert not any(j["text"] == "无效条目" for j in result["judgments"])
+    assert len(result["judgments"]) == 4
+    assert any(action["callId"] in j["callIds"] and len(j["callIds"]) == 2 for j in result["judgments"])
+    assert all(result["history"][0]["callId"] not in j["callIds"] for j in result["judgments"])
     assert any('unknown-proof' in notice["message"] and 'C02' in notice["message"] for notice in result["investigationNotices"])
-    assert any('calls [3]' in notice["message"] and '共 2 个调用' in notice["message"] for notice in result["investigationNotices"])
+    assert any('尚待判断的新检查' in notice["message"] for notice in result["investigationNotices"])
     assert result["report"]["roots"] == ["action"]
 
 
-def test_unresolved_assessment_keeps_gate(tmp_path, model, monkeypatch):
+def test_unresolved_assessment_does_not_block_report(tmp_path, model, monkeypatch):
     original = model_fixture.decide
     injected = False
 
@@ -377,42 +392,31 @@ def test_unresolved_assessment_keeps_gate(tmp_path, model, monkeypatch):
         actions = original(payload)
         if not injected and isinstance(actions, list) and any(tool == "submit_report" for tool, _ in actions):
             injected = True
-            actions[0][1].pop("intents")
-            actions[0][1]["assessments"] = [{"callIds": ["99"], "evidenceIds": ["unknown"], "text": "无有效引用"}]
-        return actions
+            return [("declare_investigation", {"assessments": [{"callIds": ["99"], "text": "无有效引用"}]}), actions[-1]]
+        return [action for action in actions if action[0] != "declare_investigation"] if isinstance(actions, list) else actions
 
     monkeypatch.setattr(model_fixture, "decide", decide)
     result = investigate(tmp_path, model, 2)
     assert result["status"] == "submitted"
-    assert not any(j["text"] == "无有效引用" for j in result["judgments"])
-    assert any(n["blocked"] for n in result["investigationNotices"])
-    assert any("99" in n["message"] and "已返回检查编号" in n["message"] for n in result["investigationNotices"])
+    assert not result.get("judgments")
+    assert not any(n["blocked"] for n in result["investigationNotices"])
+    assert any("99" in n["message"] and "待判断检查编号" in n["message"] for n in result["investigationNotices"])
 
 
-@pytest.mark.parametrize("mode, defect", [("enforce", "partial"), ("enforce", "duplicate"), ("observe", "omitted")])
-def test_declaration_gate_per_call(tmp_path, model, monkeypatch, mode, defect):
+@pytest.mark.parametrize("mode", ["enforce", "observe"])
+def test_question_gate_per_call(tmp_path, model, monkeypatch, mode):
     original = model_fixture.decide
     injected = False
-    retried = False
 
     def decide(payload):
-        nonlocal injected, retried
+        nonlocal injected
         actions = original(payload)
         if not isinstance(actions, list):
             return actions
         checks = [args for tool, args in actions if tool == "mcp__trace__read"]
         if not injected and len(checks) == 2:
             injected = True
-            if defect == "omitted":
-                return [action for action in actions if action[0] != "declare_investigation"]
-            if defect == "duplicate":
-                return [actions[0], *actions]
-            actions[0][1]["intents"].pop()
-        elif injected and not retried and defect == "partial":
-            retried = True
-            messages = payload["messages"]
-            actions = [("mcp__trace__read", {"target": "note", "question": "有无伴随告警？"})]
-            return [("declare_investigation", model_fixture.declare(actions, messages)), *actions]
+            next(args for args in checks if args["target"] == "note").pop("question")
         return actions
 
     monkeypatch.setattr(model_fixture, "decide", decide)
@@ -420,14 +424,14 @@ def test_declaration_gate_per_call(tmp_path, model, monkeypatch, mode, defect):
     assert result["status"] == "submitted"
     checks = [h for h in result["history"] if h["tool"] == "mcp__trace__read"]
     blocked = [h for h in checks if h["result"]["status"] == "not_executed"]
-    assert len(blocked) == {"partial": 1, "duplicate": 2, "omitted": 0}[defect]
+    assert len(blocked) == (1 if mode == "enforce" else 0)
+    if mode == "observe":
+        assert any(h["check"].get("target") == "note" and h["result"].get("id") for h in checks)
     assert all("id" not in h["result"] for h in blocked)
     assert len([h for h in checks if h["check"]["target"] == "action" and h["result"].get("id")]) == 1
     assert all(h["callId"] not in j["callIds"] for h in blocked for j in result["judgments"])
     assert result["investigationNotices"]
-    if mode == "observe":
-        declaration = next(t["function"] for t in model.record[-1]["tools"] if t["function"]["name"] == "declare_investigation")
-        assert declaration.get("strict") is True
+    assert any("question" in n["message"] and n["blocked"] == (mode == "enforce") for n in result["investigationNotices"])
 
 
 def test_report_waits_for_other_calls_in_batch(tmp_path, model, monkeypatch):
@@ -441,7 +445,7 @@ def test_report_waits_for_other_calls_in_batch(tmp_path, model, monkeypatch):
             mixed = True
             extra = ("mcp__trace__read", {"target": "note", "question": "复核有无伴随告警？"})
             targets = [actions[-1], extra]
-            return [("declare_investigation", model_fixture.declare(targets, payload["messages"])), *targets]
+            return [("declare_investigation", model_fixture.declare(payload["messages"])), *targets]
         return actions
 
     monkeypatch.setattr(model_fixture, "decide", decide)
@@ -453,16 +457,15 @@ def test_report_waits_for_other_calls_in_batch(tmp_path, model, monkeypatch):
     assert any(extra["callId"] in note["callIds"] for note in result["judgments"])
 
 
-def test_strict_schema_required_only_when_declarations_enabled(tmp_path, model):
+def test_strict_schema_preferred_in_both_modes(tmp_path, model):
     settings = Settings()
     provider = deepcopy(settings.cfg["provider"])
     provider.update(baseURL=f"http://127.0.0.1:{model.server_port}/v1", compat={"supportsStrictMode": False})
-    denied = investigate(tmp_path, model, 2, provider=provider)
-    assert denied["status"] == "strict_tool_unsupported"
-    observed = investigate(tmp_path, model, 2, provider=provider, investigationDeclarations="observe")
-    assert observed["status"] == "submitted" and observed["judgments"]
-    declaration = next(t["function"] for t in model.record[-1]["tools"] if t["function"]["name"] == "declare_investigation")
-    assert declaration.get("strict") is not True
+    for mode in ("enforce", "observe"):
+        result = investigate(tmp_path, model, 2, provider=provider, investigationDeclarations=mode)
+        assert result["status"] == "submitted" and result["judgments"]
+        declaration = next(t["function"] for t in model.record[-1]["tools"] if t["function"]["name"] == "declare_investigation")
+        assert declaration.get("strict") is not True
     allowed = investigate(tmp_path, model, 2, provider=provider, investigationDeclarations="off")
     assert allowed["status"] == "submitted"
     assert "declare_investigation" not in {t["function"]["name"] for t in model.record[-1]["tools"]}
@@ -593,7 +596,8 @@ def test_builtin_responses_connection_roundtrips_native_tools(tmp_path, monkeypa
             defaultModel=dict(provider="openai",model="gpt-4.1"))
         assert result["status"]=="submitted" and result["report"]["roots"]==["intent"]
         assert all(path=="/v1/responses" for path,_ in server.record)
-        assert next(t for t in server.record[0][1]["tools"] if t["name"] == "declare_investigation")["strict"] is True
+        assert not any(t["name"] == "declare_investigation" for t in server.record[0][1]["tools"])
+        assert next(t for _, req in server.record for t in req["tools"] if t["name"] == "declare_investigation")["strict"] is True
         assert any(item.get("type")=="function_call_output" for _, req in server.record for item in req["input"])
     finally:
         server.shutdown()

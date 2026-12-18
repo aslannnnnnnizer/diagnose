@@ -25,6 +25,7 @@ export function monitor(settings) {
       : toolPolicy(tool)?.kind === 'execution' ? 'execution' : 'reference'
     const mode = settings.declarations
     const declarations = mode === 'observe' || mode === 'enforce' ? new InvestigationDeclarations(mode, emit) : undefined
+    let unregisterDeclaration: (() => void) | undefined
     const checkMarker = (callId: string) => checkPrefix + (declarations?.reference(callId) ?? callId)
     const callRecord = exec => {
       const tool = exec.name
@@ -33,16 +34,16 @@ export function monitor(settings) {
         policy?.visibleArgs?.includes(key) || tool === 'skill' && key === 'name' ||
         tool === 'read_skill_resource' && ['skill','path','offset'].includes(key)))
       return {step, tool, callId:exec.callId, args, kind:policy?.kind ?? 'rule',
-        intent:declarations?.intent(exec.callId), order:declarations?.order(exec.callId)}
+        order:declarations?.order(exec.callId)}
     }
     const recordObservation = (record: {callId: string; phase: 'started' | 'finished'}) => {
       appendFileSync('observations.jsonl',JSON.stringify(record)+'\n',{encoding:'utf8',mode:0o600})
       emit({type:'observation',callId:record.callId,phase:record.phase})
     }
     if (declarations) {
-      ctx.tools.register(declarations.tool())
       ctx.on('tools/pre-execute', async (exec, next) => {
-        const reason = declarations.check(exec.callId, role(exec.name))
+        const question = (exec.arguments as {question?: unknown} | undefined)?.question
+        const reason = declarations.check(exec.callId, role(exec.name), question)
         return reason ? { kind: 'deny', reason, info: { name: 'InvestigationDeclarationError', code: policyDenial } } : next()
       })
     }
@@ -54,6 +55,15 @@ export function monitor(settings) {
       if (declarations && event.type === 'assistant/message') {
         const calls = event.data.message.content.filter(block => block.type === 'tool-call')
         declarations.begin(event.data.step, calls.map(({id, name}) => ({id, role:role(name)})))
+      }
+      // Update the tool registry after the whole step settles, before DSH captures the next tool list.
+      if (declarations && event.type === 'step/end') {
+        if (declarations.hasPending() && !unregisterDeclaration) {
+          unregisterDeclaration = ctx.tools.register(declarations.tool())
+        } else if (!declarations.hasPending() && unregisterDeclaration) {
+          unregisterDeclaration()
+          unregisterDeclaration = undefined
+        }
       }
       if (event.type === 'compaction/prune') {
         for (const origin of event.data.shadowedSeqs) pruneOrigins.add(origin)
@@ -80,7 +90,7 @@ export function monitor(settings) {
       if (!callIds?.length) return decision
       const reminder = createUserMessage({
         source: { kind: 'diagnose-pending-assessments' },
-        content: [{type:'text', text:'引用下列尚未记录判断的检查编号。缺少支持材料时请如实说明。\n待判断取证调用号 '+callIds.join(' ')}],
+        content: [{type:'text', text:'如形成新判断，可引用下列尚未记录判断的检查编号。缺少支持材料时请如实说明。\n待判断取证调用号 '+callIds.join(' ')}],
       })
       return {...decision, messages:[...decision.messages, reminder]}
     },{prepend:true})

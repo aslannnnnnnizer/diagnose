@@ -25,7 +25,7 @@
 - command 为 @python 时框架替换为本服务的 Python 路径，args 第一项按配置目录解析。其它命令使用绝对路径或受控 PATH。每次启动注入 DIAGNOSE_SNAPSHOT、DIAGNOSE_RUN。
 - HTTP 连接收到 X-Diagnose-Snapshot 和 X-Diagnose-Run 请求头。服务端须自行认证并限制请求范围。模型参数不能覆盖快照绑定。避免把密钥放在配置明文或工具结果里。
 - sources 按服务器指定 kind，execution 表示本次执行，rule 表示业务判据，history 表示历史参考。不同信任级别分开注册。visibleArgs 仅列允许在看板展示的参数。工具名由原生客户端生成，例如 mcp__trace__read。
-- 建议工具参数包含 target、question、if_yes、if_no，参数必须由内部端再次校验。普通 MCP 工具仍可调用。需要被报告引用的工具应返回以下对象，放入 structuredContent 或单个 text 块的 JSON 内容，确保模型也能看到证据编号。
+- 执行取证工具建议提供 `question` 用于框架记录检查目的，`if_yes`、`if_no` 可在有明确二值假设时提供。`enforce` 模式要求非空的 `question`，业务服务可只消费实际查询参数。工具参数仍由内部端校验，普通 MCP 工具仍可在 `observe` 或 `off` 模式调用。需要被报告引用的工具应返回以下对象，放入 structuredContent 或单个 text 块的 JSON 内容，确保模型也能看到证据编号。
 
 ```json
 {"status":"ok","id":"run17-trace-3","snapshot":"batch17.case23.rev4","value":{"selected":"sound"},"locator":"$.device.service","truncated":false,"redacted":true}
@@ -45,13 +45,13 @@ Chat Completions 连接可用 `requestBodyExtras` 追加请求体字段。例如
 
 错误类别目录可用 `categoryCatalog` 指向部署侧 JSON，格式见 [合成目录](../examples/categories.json)。内部提供各类别的稳定编号、正式名称和简短判据。创建批次时保存当时的目录及其内容版本。模型通过 `submit_report` 提交 [v3 报告](../diagnosis/schemas/report-v3.json)，给每项已核实发现标类别，用 `roots` 单独标记根因。
 
-### 调查声明接入
+### 调查声明接入（v2）
 
-在部署配置里设置 `investigationDeclarations`。旧配置默认 `off`，沿用基本取证与报告流程。设置 `observe` 后，记录声明缺项并继续执行。设置 `enforce` 后，受管取证缺少理由或仍有前次取证缺判断时返回未执行。在这两种开启模式下，如果提交报告的回复也安排了新查询，则先处理查询并暂缓提交。已放行的调用保持其执行结果。
+在部署配置里设置 `investigationDeclarations`。旧配置默认 `off`，沿用基本取证与报告流程。设置 `observe` 后，缺少取证目的时记录提示并继续执行。设置 `enforce` 后，缺少非空 `question` 的执行取证返回未执行。两种开启模式都允许跨多次取证合并判断，过程判断缺失不影响有效报告提交。提交报告的回复若同时安排新查询，则先处理查询并暂缓提交。
 
-`declare_investigation` 使用原生工具参数承载两组记录。`intents[].calls` 是本次回复里除声明外的工具调用序号，从 1 开始。`assessments[]` 通过 `callIds` 或 `evidenceIds` 引用已返回的检查。工具结果中的 `DIAGNOSE_CHECK_ID` 优先使用本次调查内的稳定短编号（如 `C01`），旧原生调用号仍可使用。框架将有效引用关联到原生调用号，部分无效引用仅产生提示，全无效时拒绝该判断。按服务器 `sources.kind = execution` 划定受管取证，Skill、判据和参考工具的说明可选。内部工具的参数和结果约定可沿用。
+`declare_investigation` 只承载 `assessments[]`，每项包含 `callIds` 和 `text`。复制执行工具结果中的 `DIAGNOSE_CHECK_ID` 短编号（如 `C01`）。每条判断须关联至少一项尚未记录判断的执行检查，可同时关联之前的已返回检查；框架解析原生调用号并自动关联证据编号，部分无效引用产生提示。依据 `sources.kind = execution` 记录待判断检查，有新观测或仍有待判断检查时开放工具，全部已判断后移除。Skill、判据和历史参考不会产生待判断执行检查。
 
-`observe` 优先使用严格 Schema 解码，连接不支持时可继续调查。`enforce` 要求支持严格解码。兼容 Chat Completions 或 Responses 的网关可能需要在连接的 `compat` 里显式设定 `supportsStrictMode: true`，Anthropic Messages 对应 `supportsStrictTools`，只对已验证支持的网关开启。使用实际模型和网关核对严格解码是否生效，以及模型能否在同一条回复先调用声明，再调用取证工具或提交报告。先用 `observe` 检查缺项和格式稳定性，再切换到 `enforce`，复核漏写带来的重试和预算影响。
+`observe` 和 `enforce` 均优先使用严格 Schema 解码，连接不支持时可继续调查。兼容 Chat Completions 或 Responses 的网关可能需要在连接的 `compat` 里显式设定 `supportsStrictMode: true`，Anthropic Messages 对应 `supportsStrictTools`，只对已验证支持的网关开启。使用实际模型和网关核对动态工具列表及按需判断行为，再根据业务需求切换 `enforce`。
 
 最终在内部用同一条实际样本核对会话、调查过程、归因报告和 JSONL 导出。核对查前理由、缺失或失败取证的判断、根因与其他发现的类别，以及证据引用。框架的合成用例验证协议及执行行为，语义准确性以内部复核为准。
 
@@ -79,4 +79,4 @@ viewer 设为内部页面的固定 HTTP(S) URL，建议独立来源。参考 [vi
 
 从 v2 升级时，下游导出消费者按 `result.report.version` 读取。v2 的 `rootCategories[].rootId` 关联根因。v3 的 `findingCategories[].findingId` 关联任意发现，结合 `roots` 可筛出根因及其类别。旧报告与已保存的 `judgments` 继续原样读取，无需改写数据库。清理内部提示中对 `record_judgment` 或旧提交格式的要求，开启调查声明时改用 `declare_investigation`。
 
-新版调查声明的工具输入字段及 v3 报告保持兼容。内部提示可改为要求逐字复制 `DIAGNOSE_CHECK_ID` 的短编号。已保存或导出的 `judgments.callIds` 仍是原生工具调用号，现有数据无需迁移。`observe` 可使用不支持严格解码的连接，切换 `enforce` 前仍需确认网关支持。
+调查声明 v2 移除 `intents`，模型只提交 `assessments[].callIds`（检查短编号）与 `text`，证据编号由框架关联。清理内部提示中每轮强制声明、调用序号及 `evidenceIds` 的要求。框架仍可解析旧调用号及旧 `evidenceIds` 引用，但每条判断都须关联尚待判断的新执行检查。历史 `intent` 和已保存或导出的 `judgments.callIds` 原样读取，v3 报告及数据库无需迁移。两种开启模式均可使用不支持严格解码的连接；切换 `enforce` 前确认执行工具支持 `question`。

@@ -11,7 +11,7 @@ tool = {"name": "read", "description": "读取当前执行快照，或查阅该�
             "target": {"type": "string", "enum": ["action", "service", "intent", "note"]},
             "question": {"type": "string", "description": "简述要核实的区别"},
             "if_yes": {"type": "string"}, "if_no": {"type": "string"}},
-            "required": ["target", "question"]}}
+            "required": ["target"]}}
 
 
 def observe(target, seq):
