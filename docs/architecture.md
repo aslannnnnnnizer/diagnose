@@ -2,6 +2,21 @@
 
 被观测系统执行用户 Query 并产出 dm_log。评测系统观察真机截屏、录屏和结果，也可能比较产品。定位系统只接收问题样本，来自评测或现网反馈。判词说明观察到的差异，可能与实际执行冲突。Trace 是内部解析工具对固定日志的可查询投影。解析版本、原始定位与缺失状态决定哪些结论可以复查。
 
+## 架构图
+
+![Diagnose 端到端架构](architecture-images/diagnose-architecture.png)
+
+以下汇报视图从不同角度呈现同一套架构，可按场景选用。
+
+| 视图 | 关注重点 |
+| --- | --- |
+| [A · 结果漏斗](architecture-images/a-outcome-funnel.png) | 从问题线索收敛为有效归因报告 |
+| [B · 双层解耦](architecture-images/b-layered-contracts.png) | 通用框架和内部业务的职责与接入契约 |
+| [C · 证据闭环](architecture-images/c-evidence-loop.png) | 自主调查、执行证据与报告校验反馈 |
+| [D · 极简总览](architecture-images/d-executive-overview.png) | 问题来源、核心调查和业务交付 |
+
+[四版架构图对比](architecture-images/comparison.png)
+
 ## 一次调查
 
 1. Web 上传原始 JSONL 并选择模型连接。FastAPI 在 SQLite 中一次性写入批次、选择的模型、类别目录快照和各行。批次内 id 唯一，行号保留。无效行单独记错。判词展示可由内部准备模块提供。
