@@ -42,6 +42,15 @@
 
 [资源转化与演进三版对比](architecture-images/resource-architecture/comparison.png)
 
+### 可信归因优化视图
+
+两种布局均以可复核归因报告为单样本交付，批后整体优化意见为待集成能力。
+
+- [A · 横向资源分层](architecture-images/evidence-refinement/a-horizontal.png)
+- [B · 纵向资源通道](architecture-images/evidence-refinement/b-resource-channels.png)
+
+[两版优化图对比](architecture-images/evidence-refinement/comparison.png)
+
 ## 一次调查
 
 1. Web 上传原始 JSONL 并选择模型连接。FastAPI 在 SQLite 中一次性写入批次、选择的模型、类别目录快照和各行。批次内 id 唯一，行号保留。无效行单独记错。判词展示可由内部准备模块提供。
