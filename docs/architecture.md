@@ -17,6 +17,31 @@
 
 [四版架构图对比](architecture-images/comparison.png)
 
+### 领域归因能力视图
+
+这一组视图聚焦领域知识、取证工具、System Prompt 与自主调查编排。
+
+| 视图 | 关注重点 |
+| --- | --- |
+| [A · 能力分层](architecture-images/domain-core/a-capability-layers.png) | 领域能力分层与核心资产协同 |
+| [B · 调查编排](architecture-images/domain-core/b-investigation-loop.png) | 自主调查机制和证据反馈 |
+| [C · 业务闭环](architecture-images/domain-core/c-business-cycle.png) | 样本准备、归因、复核与经验迭代 |
+| [D · 核心资产](architecture-images/domain-core/d-assets-overview.png) | 四项核心能力与业务交付 |
+
+[领域归因能力四版对比](architecture-images/domain-core/comparison.png)
+
+### 资源转化与演进视图
+
+这一组视图展现专业资源如何转化为归因能力。研究增强与优化假设验证的待接入、待集成路径采用虚线标识。
+
+| 视图 | 关注重点 |
+| --- | --- |
+| [A · 能力转化](architecture-images/resource-architecture/a-resource-transformation.png) | 资源沉淀、能力转化与归因交付 |
+| [B · 可信归因](architecture-images/resource-architecture/b-evidence-engine.png) | 领域知识、执行证据、调查编排与结果校验 |
+| [C · 双闭环](architecture-images/resource-architecture/c-diagnosis-optimization.png) | 现有归因链路与规划中的优化假设验证 |
+
+[资源转化与演进三版对比](architecture-images/resource-architecture/comparison.png)
+
 ## 一次调查
 
 1. Web 上传原始 JSONL 并选择模型连接。FastAPI 在 SQLite 中一次性写入批次、选择的模型、类别目录快照和各行。批次内 id 唯一，行号保留。无效行单独记错。判词展示可由内部准备模块提供。
