@@ -1,7 +1,7 @@
 {
   "preparation": "prepare.py",
   "categoryCatalog": "categories.json",
-  "investigationDeclarations": "enforce",
+  "investigationDeclarations": "observe",
   "model": "demo",
   "provider": {
     "api": "openai-completions",

@@ -56,7 +56,7 @@ def process_lines(cmd, body, work, env, deadline, cancelled, handler):
             reason = cancelled()
             if reason:
                 raise End(reason)
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 raise End("timeout")
             try:
                 data = lines.get(timeout=.15)
@@ -75,7 +75,8 @@ def process_lines(cmd, body, work, env, deadline, cancelled, handler):
 
 def run(settings, work, row, level, cancelled, save, selection=None):
     work.mkdir(parents=True,mode=0o700)
-    deadline = time.monotonic()+settings.levels[level]["seconds"]
+    budget = (selection or {}).get("budget") or settings.budget(level)
+    deadline = None if budget["seconds"] is None else time.monotonic()+budget["seconds"]
     result = dict(history=[],events=[],turns=0,run=work.name)
     status = "prepare_error"
     accepted = None
@@ -115,6 +116,7 @@ def run(settings, work, row, level, cancelled, save, selection=None):
 
     try:
         selection = selection or settings.plan()
+        selection = dict(selection,budget=budget)
         provider, worker_env = settings.connection(selection)
         prepared = []
         env = dict(os.environ,PYTHONUTF8="1")
@@ -191,6 +193,8 @@ def run(settings, work, row, level, cancelled, save, selection=None):
             status = accepted
         elif final.get("exhausted"):
             raise End("budget")
+        elif ((final.get("reason") or {}).get("error") or {}).get("code") == "CONTEXT_WINDOW_EXCEEDED":
+            raise End("context_overflow")
         elif ((final.get("reason") or {}).get("error") or {}).get("code") == "STRICT_TOOL_UNSUPPORTED":
             raise End("strict_tool_unsupported")
         elif rc or (final.get("reason") or {}).get("kind")!="completed":

@@ -18,9 +18,9 @@ def main():
                     event = json.loads(line)
                     if event.get("phase") != "started":
                         history.append(observation(event, snapshot, history))
-        status, report = accept(submission["report"], history, snapshot, submission["catalog"])
+        status, report = accept(submission["report"], history, snapshot, submission["catalog"], submission.get("validationFeedback"))
     except ValueError as exc:
-        result = {"error": str(exc)[:2400]}
+        result = {"error": str(exc)}
     else:
         result = {"status": status, "report": report}
     print(json.dumps(result, ensure_ascii=True, allow_nan=False))

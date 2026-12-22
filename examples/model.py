@@ -93,7 +93,7 @@ def choose_actions(payload):
         gaps.append("日志记录为亮度操作，与判词冲突，缺少端侧反馈")
     if evidence.get("note",{}).get("value",{}).get("battery") == "low":
         finding("note", "低电量告警", "正常", "低电量，与问题的关系未知", "uncertain")
-    report = dict(version=3, phenomenon="请求调亮屏幕，反馈音量增加",
+    report = dict(version=4, phenomenon="请求调亮屏幕，反馈音量增加",
                 summary="已回查调用方和实际指令" if wrong else "判词与执行记录冲突",
                 findings=findings, links=links, roots=roots, gaps=gaps,
                 suggestions=["复核意图分类"] if routed and roots else ["补查端侧反馈或工具映射"])

@@ -20,7 +20,22 @@ pytest 会清理指定的专用临时目录，勿指向数据目录。构建需�
 | `DIAGNOSE_DATA` | SQLite 和运行目录，默认 `.runtime` |
 | `INTERNAL_MODEL_KEY` | 接入示例使用的模型凭据环境变量 |
 
-一个 SQLite 数据目录由一个服务进程管理，单 worker 启动，默认 `concurrency: 2`。`basic.budget`、`deep.budget` 可覆盖 `steps` 和 `seconds`，默认分别为 10 步 / 180 秒、25 步 / 600 秒。时间包含准备及启动，步数按 DSH 调查步计算，重试和上下文摘要可能增加模型调用。服务账号需具备启动及终止子进程树的权限。
+一个 SQLite 数据目录由一个服务进程管理，单 Uvicorn worker 启动。
+
+| 配置 | 默认 |
+| --- | --- |
+| `maxUploadBytes` | null（应用层无字节上限；非空 JSONL，无样本数上限） |
+| `concurrency` | 8（全服务同时运行的样本数，正整数） |
+| `maxParallelToolCalls` | 20（每个样本同时执行的可并行工具数） |
+| `defaultLevel` | basic（可选其他已启用等级） |
+| `basic.budget` | 30 步 / 900 秒 |
+| `deep.budget` | 60 步 / 1800 秒 |
+| `workbench.pageSize`、`workbench.pollIntervalMs` | 200、2000 |
+| `database.busyTimeoutSeconds` | 30 |
+
+调查预算的 `steps`、`seconds` 可分别为正整数或 null（不限）。时间包含准备及启动；步数按 DSH 调查步计算，模型重试及启用后的上下文摘要可能增加请求。创建批次时可覆盖预算，重启和重试沿用批次保存的有效值。并发数须结合实际网关、MCP 和硬件承载验收，服务账号须具备启动及终止子进程树的权限。
+
+上传先写入临时文件，接收完整后增量解析并事务入库。工作台轮询批次摘要，分页加载列表并单独读取选中样本的详情。导出全批 JSONL 使用流式响应及一致的数据库快照。
 
 当前为可信内网单机工具，访问者共享批次及操作权限。使用部署网络、受限账号和目录权限保护数据。SQLite 保存原始样本、事件和可展示证据，`runs` 保存运行配置及原生会话，两者均可能包含内部数据。停服后按内部规范备份数据目录及对应快照，清理数据遵循内部保留策略。硬终止服务后核对遗留 Worker 再重启。
 
@@ -30,11 +45,13 @@ Web 与服务同源。所有 POST 需要 `X-Diagnose: 1` 请求头来限制跨�
 
 | 接口 | 行为 |
 | --- | --- |
-| `GET /api/config` | 获取模式、名称、解析器、可选模型和演示样本 |
-| `POST /api/batches?level=basic&name=test&file=samples.jsonl` | 原始 UTF-8 文件，最多 10 MiB、500 条非空行。可指定 `provider`、`model`，省略时使用默认值 |
-| `GET /api/batches` | 批次摘要，最新在前 |
-| `GET /api/batches/{id}` | 样本、事件、证据和报告 |
-| `POST /api/batches/{id}/stop` 或 `retry` | 停止批次或重试未完成样本 |
+| `GET /api/config` | 获取模式、解析器、模型、调查等级及默认预算、上传配置、分页配置和演示样本 |
+| `POST /api/batches?level=basic&name=test&file=samples.jsonl` | 原始 UTF-8 JSONL。可指定 `provider`、`model`、`steps`、`seconds`；省略预算继承等级，查询值 `null` 解除对应预算 |
+| `GET /api/batches` | 批次摘要，最新在前。指定 `offset`、`limit` 时返回 `items,total,offset,limit` 分页对象；无参数保持历史数组 |
+| `GET /api/batches/{id}?summary=true` | 轻量摘要；不带 summary 时保留整批历史接口 |
+| `GET /api/batches/{id}/samples` | 样本列表，支持 `offset`、`limit`、`query`（ID / Query）、`state`（prep、cancelled、ok、warn、fail、running、pending）及原始行号 `anchor`；返回分页对象 |
+| `GET /api/batches/{id}/samples/{line}` | 指定原始行号的完整样本、事件、证据及报告 |
+| `POST /api/batches/{id}/stop` 或 `retry` | 停止批次或重试未完成样本；传 `summary=true` 只返回摘要 |
 | `GET /api/batches/{id}/export` | 导出全部样本行的 JSONL，包括未完成状态 |
 
 | 状态 | 排查内容 |
@@ -44,6 +61,7 @@ Web 与服务同源。所有 POST 需要 `X-Diagnose: 1` 请求头来限制跨�
 | `model_unavailable`, `model_error` | 模型配置、凭据、Provider 端点和流式工具协议 |
 | `strict_tool_unsupported`（历史状态） | 连接或 Schema 的严格解码兼容，现行声明优先尝试并允许回退 |
 | `budget`, `timeout` | 步数或时间预算耗尽 |
+| `context_overflow` | 模型实际上下文容量不足，已登记观测可复查 |
 | `invalid_evidence`, `invalid_report` | 执行观测及报告协议 |
 | `interrupted`, `cancelled` | 服务中断或用户停止 |
 | `insufficient`, `submitted` | 有效完成的缺证报告或已定位报告 |

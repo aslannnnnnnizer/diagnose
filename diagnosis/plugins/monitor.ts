@@ -14,7 +14,6 @@ declare module '@deepseek-ai/dsh-llm' {
 export function monitor(settings) {
   return {name:'diagnosis',inject:['tools','agents'],apply(ctx) {
     let step=0
-    let refreshReferences=false
     const skills = new Map<string, string>()
     const pruneOrigins = new Set<number>()
     const corrections = new Set<string>()
@@ -24,7 +23,7 @@ export function monitor(settings) {
     const role = (tool: string): InvestigationRole => tool === declarationTool ? 'declaration' : tool === reportTool ? 'report'
       : toolPolicy(tool)?.kind === 'execution' ? 'execution' : 'reference'
     const mode = settings.declarations
-    const declarations = mode === 'observe' || mode === 'enforce' ? new InvestigationDeclarations(mode, emit) : undefined
+    const declarations = mode === 'observe' || mode === 'enforce' ? new InvestigationDeclarations(mode, emit, settings.validationFeedback) : undefined
     let unregisterDeclaration: (() => void) | undefined
     const checkMarker = (callId: string) => checkPrefix + (declarations?.reference(callId) ?? callId)
     const callRecord = exec => {
@@ -74,23 +73,21 @@ export function monitor(settings) {
       }
       if (['compaction/prune','compaction/summary'].includes(event.type)) {
         emit({type:'checkpoint',phase:event.type})
-        refreshReferences=true
       }
     })
     ctx.on('agent/pre-step',async (event,next)=>{
-      if(event.step>settings.steps) {
+      if(settings.steps !== null && event.step>settings.steps) {
         process.stdout.write('{"type":"budget"}\n')
         return {kind:'reject'}
       }
       step=event.step
       const decision = await next()
-      if (!refreshReferences || decision.kind !== 'enter') return decision
-      refreshReferences = false
-      const callIds = declarations?.pendingAfterCompaction()
+      if (decision.kind !== 'enter') return decision
+      const callIds = declarations?.pendingReferences()
       if (!callIds?.length) return decision
       const reminder = createUserMessage({
         source: { kind: 'diagnose-pending-assessments' },
-        content: [{type:'text', text:'如形成新判断，可引用下列尚未记录判断的检查编号。缺少支持材料时请如实说明。\n待判断取证调用号 '+callIds.join(' ')}],
+        content: [{type:'text', text:'请优先调用 declare_investigation 记录全部尚待判断的执行检查；相关检查可合并，缺失或失败也请说明仍无法确认什么。可同时继续取证或提交报告。\n待判断取证调用号 '+callIds.join(' ')}],
       })
       return {...decision, messages:[...decision.messages, reminder]}
     },{prepend:true})
@@ -141,10 +138,6 @@ export function monitor(settings) {
         typeof observation.truncated === 'boolean' && typeof observation.redacted === 'boolean' ? observation.id : undefined
       if (!blocked && declarations) {
         declarations.complete(exec.callId, evidenceId, policy?.kind === 'execution')
-        // Some native failures settle before post-execute and have no check marker.
-        if (policy?.kind === 'execution' && !result.content.some(b=>b.type==='text'&&b.text===checkMarker(exec.callId))) {
-          refreshReferences=true
-        }
       }
       recordObservation(record)
     })

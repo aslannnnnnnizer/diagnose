@@ -1,5 +1,6 @@
 import json
 import threading
+import sqlite3
 from uuid import uuid4
 from .worker import run
 
@@ -20,9 +21,29 @@ class Scheduler:
         for thread in self.threads:
             thread.join()
 
+    def save(self, job, result):
+        while True:
+            try:
+                self.store.save(job,result)
+                return
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc):
+                    raise
+                if self.shutdown.wait(.4):
+                    # Restart recovery will reconcile a remaining running row.
+                    return
+
     def loop(self):
         while not self.shutdown.is_set():
-            job = self.store.claim(self.legacy_selection)
+            try:
+                job = self.store.claim(self.legacy_selection,
+                    lambda level: self.settings.budget(level) if level in self.settings.levels else None)
+            except sqlite3.OperationalError as exc:
+                # A large import can briefly hold the SQLite write lock.
+                if "locked" not in str(exc):
+                    raise
+                self.shutdown.wait(.4)
+                continue
             if job is None:
                 self.shutdown.wait(.4)
                 continue
@@ -36,7 +57,7 @@ class Scheduler:
             try:
                 work = self.store.db.parent/"runs"/uuid4().hex
                 result = run(self.settings,work,json.loads(job["raw"]),job["level"],
-                             cancelled,lambda result:self.store.save(job,result), json.loads(job["selection"]))
+                             cancelled,lambda result:self.save(job,result), json.loads(job["selection"]))
             except Exception:
                 result = {"status":"worker_error"}
-            self.store.save(job,result)
+            self.save(job,result)

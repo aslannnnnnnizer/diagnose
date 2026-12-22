@@ -65,7 +65,7 @@ workspace/
 
 `skills` 配置受信任的技能根目录，子目录提供带 `name`、`description` 的 SKILL.md。参考[合成 Skill](../examples/skills/device-check/SKILL.md)。框架只扫描配置目录。业务背景和公共判据通过 `prompts` 追加，专项技能可通过 `deep.skills` 配置。无对应知识库时删除 `deep.servers` 中的示例服务。
 
-加载 Skill 后，模型可用 `read_skill_resource` 按 Skill 名及相对路径读取其中的 `.md` 或 `.txt`。每个文件最多 1 MiB，按字符偏移分页。主文档可列出 `references/routing.md` 等资料索引。
+加载 Skill 后，模型可用 `read_skill_resource` 按 Skill 名及相对路径读取其中的 `.md` 或 `.txt`。默认单页 32000 个 Unicode 字符，`skillResources.pageChars` 可设为 null 从偏移处读取完整剩余资料。文件大小由 `skillResources.maxFileBytes` 配置，默认 null；`skillCatalogDescriptionMaxLength` 默认 1000。主文档可列出 `references/routing.md` 等资料索引。
 
 `categoryCatalog` 可指向内部 JSON，现行每项支持 `id`、`name`、可选 `description`，见[合成类别目录](../examples/categories.json)。批次创建时固定目录和内容版本，报告关联类别 ID。分类、共享检查和判据的组织方法见[归因方法](diagnosis.md#业务分类与调查经验)。
 
@@ -75,19 +75,38 @@ workspace/
 
 Chat Completions 连接可用 `requestBodyExtras` 追加网关字段。例如 `{"enable_thinking":false}` 或 `{"extra_body":{"enable_thinking":false}}`。框架保护模型、消息、工具和流式参数。内部可配置 `compaction`、`pruner` 覆盖原生策略，`displayName` 设置部署名称。资源预算和部署环境见[操作手册](operations.md)。
 
+每个 Provider 可明确配置实际 `models[].contextWindow`、`models[].maxTokens`（输出预算）、`timeoutMs`、`streamIdleTimeoutMs`（框架缺省 600000）及 `retryPolicy`（原生缺省正常重试 5 次）。MCP 服务可覆写 `toolCallTimeoutMs`（缺省 180000）、`maxInstructionBytes`（65536）、`catalogDescriptionMaxLength`（按需加载时 512）、`startupTimeoutMs`、`closeTimeoutMs`（5000）和 `reconnect`。真实模型上下文容量取决于实际服务。
+
+默认关闭自动上下文压缩及工具裁剪。可配置 `compaction.auto: true` 开启原生上下文压力管理，并独立设置 `pruner.enabled: true` 允许压缩阶段裁剪。备用参数默认 `thresholdRatio: 0.8`、`headroomTokens: 4096`、`retainRatio: 0.16`；裁剪使用 `thresholdChars: 32768`、`headChars: 16384`、`tailChars: 8192`。默认将工具返回完整保留于模型上下文并登记可信执行观测，容量不足时报告 `context_overflow`。
+
+调查等级目录可选用 `levels` 对象按 ID 定义 `label`、`description`、`budget`、`skills`、`servers`、`prompts`。未提供目录时沿用内置 basic/deep 与现有顶层等级配置；新目录内同名字段优先。例如：
+
+```json
+{
+  "defaultLevel": "basic",
+  "levels": {
+    "basic": {"label":"基础级"},
+    "deep": {"label":"深入级"},
+    "extended": {"label":"专项深入","budget":{"steps":80,"seconds":null},"skills":["advanced-skills"]}
+  }
+}
+```
+
+工作台展示目录中的等级并允许为新建批次覆盖步数和时间预算，实际预算随批次固定。重复工具提醒由 `repeatToolReminder.enabled`、`thresholds`、`argumentsPreviewChars` 配置，默认 true、[3,5,8]、2000。报告与声明校验反馈使用 `validationFeedback.maxIssues`（30）与 `maxFeedbackChars`（12000），支持 null；待判断检查编号始终完整提供。
+
 ## 调查声明
 
 部署配置 `investigationDeclarations` 决定检查目的及查后判断的记录行为。
 
 | 模式 | 行为 |
 | --- | --- |
-| `off`（默认） | 基本取证及报告流程 |
-| `observe` | 缺少执行检查目的时记录提示并继续调用 |
+| `off` | 基本取证及报告流程 |
+| `observe`（默认） | 缺少执行检查目的时记录提示并继续调用 |
 | `enforce` | 缺少非空 `question` 的执行检查返回未执行 |
 
 `observe` 和 `enforce` 开放 `declare_investigation` 以登记新增判断。每项 `assessments[]` 包含 `callIds` 和 `text`，复制工具结果中的 `DIAGNOSE_CHECK_ID` 短编号（如 `C01`）。每条判断至少关联一项尚未判断的已完成执行检查，可合并相关检查，证据编号由框架关联。全部已判断时动态移除工具。Skill、规则和历史参考作为调查材料。
 
-查后判断缺失仍可提交有效报告。有声明模式时，提交报告的回复若同时安排其他新调用，先处理其他调用。工作台显示查前理由、调用状态、观测摘要、查后判断和证据编号，调查结束时尚未返回的调用标为中断。
+启用声明后，下一次模型调用前补充全部待判断执行检查编号。查后判断缺失仍可提交有效报告。有声明模式时，提交报告的回复若同时安排其他新调用，先处理其他调用。工作台显示查前理由、调用状态、观测摘要、查后判断、覆盖率和证据编号，调查结束时尚未返回的调用标为中断。
 
 两种开启模式均优先使用严格 Schema 解码，连接缺少支持时允许回退。经验证的 Chat Completions 或 Responses 网关可在 `compat` 配置 `supportsStrictMode: true`，Anthropic Messages 对应 `supportsStrictTools`。内部核对实际模型的工具列表及查后判断后选择适用模式。
 
@@ -107,7 +126,9 @@ Chat Completions 连接可用 `requestBodyExtras` 追加网关字段。例如 `{
 
 批次配置用于调度，本次实际运行的连接和模型在 `result.provider`、`result.model` 保存。JSONL 导出的行级 `provider`、`model` 取自样本结果，来源未知的历史记录省略相应字段。
 
-从报告 v2 升级时，消费者按 `result.report.version` 读取。v2 的 `rootCategories[].rootId` 关联根因，v3 的 `findingCategories[].findingId` 关联任意发现并结合 `roots` 筛出根因及类别。历史报告及 `judgments` 原样读取。
+新报告使用 v4。字段和 v3 相同，移除数组数量及正文、类别原因长度的固定上限，保持标识符、证据、图和类别约束。消费者按 `result.report.version` 读取；v2 的 `rootCategories[].rootId` 关联根因，v3/v4 的 `findingCategories[].findingId` 关联任意发现并结合 `roots` 筛出根因及类别。旧版严格 v3 消费者需识别 v4 及放宽的内容上限。历史 v1–v3 报告和 `judgments` 原样读取，无需改写数据库。
+
+新批次保存有效预算，已有批次首次重新领取未完成样本时补充当前等级预算，保存后沿用。旧配置中显式设置的模式、并发、预算、MCP 及 Provider 配置继续有效。需要恢复旧版自动压缩与裁剪时显式配置 `compaction.auto: true` 及 `pruner.enabled: true`；未显式设置声明模式的部署将使用 observe。
 
 调查声明 v2 使用 `assessments[].callIds` 与 `text`。更新历史内部 Prompt 中的 `record_judgment`、`intents`、每轮强制声明、调用序号和旧 `evidenceIds` 字段要求。框架仍兼容历史原生调用号及旧 `evidenceIds` 引用，每项新判断须关联尚未判断的执行检查。历史 `intent`、`judgments.callIds` 原样读取。切换 `enforce` 前先确认执行工具支持 `question`。
 

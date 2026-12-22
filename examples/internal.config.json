@@ -1,6 +1,6 @@
 {
   "preparation": "prepare.py",
-  "investigationDeclarations": "off",
+  "investigationDeclarations": "observe",
   "displayName": "系统中控RSI主agent",
   "defaultModel": {"provider": "internal-gateway", "model": "internal-model"},
   "providers": {
@@ -9,7 +9,8 @@
       "api": "openai-completions",
       "apiKeyEnv": "INTERNAL_MODEL_KEY",
       "baseURL": "https://model.example.invalid/v1",
-      "retryPolicy": {"mode": "normal", "maxRetries": 2},
+      "streamIdleTimeoutMs": 600000,
+      "retryPolicy": {"mode": "normal", "maxRetries": 5},
       "models": [{"id": "internal-model", "name": "Internal", "contextWindow": 64000}]
     }
   },
@@ -47,6 +48,7 @@
     }
   },
   "deep": {
+    "budget": {"steps": 60, "seconds": 1800},
     "servers": [
       {
         "serverName": "kb",
@@ -63,5 +65,17 @@
     "business.md"
   ],
   "viewer": "",
-  "concurrency": 2
+  "maxUploadBytes": null,
+  "concurrency": 8,
+  "maxParallelToolCalls": 20,
+  "defaultLevel": "basic",
+  "basic": {"budget": {"steps": 30, "seconds": 900}},
+  "compaction": {"auto": false},
+  "pruner": {"enabled": false},
+  "skillResources": {"maxFileBytes": null, "pageChars": 32000},
+  "skillCatalogDescriptionMaxLength": 1000,
+  "repeatToolReminder": {"enabled": true, "thresholds": [3, 5, 8], "argumentsPreviewChars": 2000},
+  "validationFeedback": {"maxIssues": 30, "maxFeedbackChars": 12000},
+  "workbench": {"pageSize": 200, "pollIntervalMs": 2000},
+  "database": {"busyTimeoutSeconds": 30}
 }

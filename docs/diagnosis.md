@@ -35,11 +35,11 @@
 
 ## 报告约定
 
-`submit_report` 使用 [v3 Schema](../diagnosis/schemas/report-v3.json) 和 [通用调查提示](../diagnosis/prompts/task.md)。
+`submit_report` 使用 [v4 Schema](../diagnosis/schemas/report-v4.json) 和 [通用调查提示](../diagnosis/prompts/task.md)。v4 沿用 v3 的字段并移除数组数量及正文长度固定上限。
 
 | 字段 | 作用 |
 | --- | --- |
-| `version` | 新报告为 3 |
+| `version` | 新报告为 4 |
 | `phenomenon`, `summary` | 问题现象及核实结论 |
 | `findings` | 已核实的异常，包含唯一 ID、预期、实际、影响及证据编号 |
 | `links` | 发现之间的因果关系，说明传播机制并引用两端证据 |
@@ -49,11 +49,11 @@
 
 无法确认类别时填写 `categoryId: null` 及 `reason`，框架补入当时类别名称及 `categoryCatalogVersion`。有证据的异常即使影响待核实仍可保留，标为 `impact: uncertain`，并说明缺口。
 
-现有 v3 协议允许多个已确认的独立根因。需要唯一主归因的内部业务可用业务 Prompt 约定，有明确主根因时填写一个，无法区分主次时保留发现、使用空 `roots`，并在 `summary`、`gaps` 记录主根因待复核及所需证据。独立的主归因字段和汇报统计规则需要另行确定协议。
+v4 协议允许多个已确认的独立根因。需要唯一主归因的内部业务可用业务 Prompt 约定，有明确主根因时填写一个，无法区分主次时保留发现、使用空 `roots`，并在 `summary`、`gaps` 记录主根因待复核及所需证据。独立的主归因字段和汇报统计规则需要另行确定协议。
 
 后端拒绝结构错误、无效引用、重复证据编号、错误快照、重复边、因果环、有已声明上游的根因和影响待核实的根因。没有确认根因时，`roots` 留空，`gaps` 说明原因。`submitted` 与 `insufficient` 都是有效完成状态。校验失败时模型按反馈修正相应字段，在证据支持的范围内保留发现及不确定性。
 
-历史 [v1](../diagnosis/schemas/report.json) 和 [v2](../diagnosis/schemas/report-v2.json) 报告仍可回看，迁移约定见[内部接入](integration.md)。
+历史 [v1](../diagnosis/schemas/report.json)、[v2](../diagnosis/schemas/report-v2.json) 和 [v3](../diagnosis/schemas/report-v3.json) 报告仍可回看，迁移约定见[内部接入](integration.md)。
 
 ## 效果验证
 

@@ -23,13 +23,16 @@ const labels = { prep:'准备失败', cancelled:'已停止', ok:'已定位', war
 const errors = { budget:'模型步骤已用尽，保留已查证据', invalid_evidence:'证据编号或调用关联有误', invalid_report:'报告结构或证据校验失败', interrupted:'服务中断', invalid_log:'日志校验失败', not_found:'日志不存在', invalid_row:'样本字段不完整或 JSON 格式错误', prepare_error:'日志准备失败', mismatch:'日志与样本不匹配',
   source_missing:'找不到日志来源', access_denied:'无权访问日志', download_failed:'日志下载失败', parse_failed:'日志解析失败',
   worker_error:'调查过程异常', model_error:'模型调用或返回格式异常', model_unavailable:'批次模型连接不可用',
+  context_overflow:'模型上下文容量不足，已保留取得的执行证据',
   strict_tool_unsupported:'当前模型连接不支持调查声明所需的严格工具 Schema', timeout:'调查超时', incomplete:'未取得有效报告',
   request_error:'请求失败，请检查服务或单行数据大小', cancelled:'批次已停止' }
-const batches = []
-let config, batch, selected, tab, filter, opened, timer
+let batches = [], batchHistoryOffset = 0
+let config, batch, selected, current, tab, filter, opened, timer
+let refreshRequired=false
+let page = {items:[], total:0, offset:0, limit:200}
 let traceKey, traceFrame, traceLoaded, traceLocator = null, traceSent
 const dialog = $('#dialog')
-const item = () => batch.items[selected]
+const item = () => current
 const status = x => x.running?'running':!x.result?'pending':({
   submitted:'ok', insufficient:'warn', invalid_row:'prep', prepare_error:'prep', cancelled:'cancelled'
 }[x.result.status] || 'fail')
@@ -43,14 +46,16 @@ function notify(message) {
 }
 function renderBatch() {
   const b = batch
-  const end = b.done === b.items.length
+  const end = b.done === b.total
+  const levelLabel = b.levelLabel ?? config.levels.find(l=>l.id===b.level)?.label ?? b.level
   $('#batch').innerHTML = `<div class="heading">
     <div><h1>${esc(b.name)}</h1>
-      <div class="meta"><span>${icon('file',15)}${esc(short(b.file))}</span><span>${icon('layers',15)}${b.level==='basic'?'基础级':'深入级'}</span><span>${icon('clock',15)}${esc(b.time)}</span>
+      <div class="meta"><span>${icon('file',15)}${esc(short(b.file))}</span><span>${icon('layers',15)}${esc(levelLabel)}</span><span>${icon('clock',15)}${esc(b.time)}</span>
+      ${b.budget? `<span>预算 ${esc(b.budget.steps??'不限')} 步 · ${esc(b.budget.seconds??'不限')} 秒</span>`:''}
       ${b.model?`<span>批次配置 · ${esc(config.providers.find(p=>p.id===b.provider)?.name ?? b.provider)} · ${esc(b.model)}</span>`:''}</div>
     </div>
     <div class="stats">
-      <div class="progress"><div class="row"><span>${b.stopped?'已停止':end?'处理完成':'正在归因'}</span><b>${b.done} / ${b.items.length}</b></div><progress value="${b.done}" max="${b.items.length}"></progress>
+      <div class="progress"><div class="row"><span>${b.stopped?'已停止':end?'处理完成':'正在归因'}</span><b>${b.done} / ${b.total}</b></div><progress value="${b.done}" max="${b.total}"></progress>
       ${b.failed?'<div>准备失败 '+b.preparation+' · 调查失败 '+(b.failed-b.preparation)+'</div>':''}</div>
       ${end && b.retryable?'<button data-do="retry">重试未完成</button>':''}
       ${!end && !b.stopped?'<button data-do="stop">停止</button>':''}
@@ -58,13 +63,15 @@ function renderBatch() {
     </div></div>`
 }
 function renderList() {
-  const keyword = $('#search').value.trim().toLowerCase()
-  const rows = batch.items.map((x,i) => ({x,i})).filter(({x}) =>
-    (!filter || status(x) === filter) && (x.id + ' ' + x.query).toLowerCase().includes(keyword))
-  $('#count').textContent = rows.length
+  $('#count').textContent = page.total
   $('#filter').classList.toggle('active', !!filter)
-  $('#cases').innerHTML = rows.map(({x,i}) => `<button class="sample ${i===selected?'selected':''}" data-do="sample" data-id="${i}" aria-pressed="${i===selected}">
+  $('#cases').innerHTML = page.items.map(x => `<button class="sample ${x.line===selected?'selected':''}" data-do="sample" data-id="${x.line}" aria-pressed="${x.line===selected}">
     <strong>${esc(x.query)}</strong><span class="row"><code>${esc(x.id)}</code>${badge(x)}</span></button>`).join('') || '<p class="empty">没有匹配的样本</p>'
+  const paging = $('#pagination')
+  paging.hidden = page.total <= page.limit
+  paging.innerHTML = `<button data-do="page-prev" ${page.offset===0?'disabled':''}>上一页</button>
+    <span class="note">${page.total ? page.offset+1 : 0}–${Math.min(page.offset+page.items.length,page.total)} / ${page.total}</span>
+    <button data-do="page-next" ${page.offset+page.limit>=page.total?'disabled':''}>下一页</button>`
 }
 function filters() {
   if (!batch) return
@@ -199,7 +206,11 @@ function steps(run) {
   ).join('')
   const notices = (run.investigationNotices ?? []).filter(n =>
     !history.some(h=>h.callId===n.callId && h.result.status==='not_executed'))
-  return (timeline || '<p class="empty">本次没有读取记录</p>') + (notices.length ?
+  const assessed = new Set((run.judgments ?? []).flatMap(j=>j.callIds))
+  const completed = history.filter(h=>h.kind==='execution' && !['running','not_executed','interrupted'].includes(h.result.status))
+  const coverage = run.investigationDeclarations && run.investigationDeclarations!=='off' && completed.length
+    ? `<p class="note">查后判断覆盖 ${completed.filter(h=>assessed.has(h.callId)).length} / ${completed.length} 项检查</p>` : ''
+  return coverage + (timeline || '<p class="empty">本次没有读取记录</p>') + (notices.length ?
     `<div class="block"><h3>调查声明提示</h3><ul>${notices.map(n=>`<li>第 ${esc(n.step)} 轮 · ${esc(n.message)}</li>`).join('')}</ul></div>` : '')
 }
 function finding(f, report) {
@@ -233,7 +244,14 @@ function verdict(x, originalOpen) {
     <details id="original-verdict" ${originalOpen?'open':''}><summary>查看原文</summary>${raw}</details></div>`
 }
 function detail() {
-  const x = item(), r = x.result, history = r?.history ?? []
+  const x = item()
+  if (!x) {
+    $('#detail').innerHTML='<p class="empty">请选择样本</p>'
+    traceFrame=null
+    traceKey=null
+    return
+  }
+  const r = x.result, history = r?.history ?? []
   if (!$('#detail-main')) {
     $('#detail').innerHTML = '<div id="detail-main"></div><div class="content" id="trace-panel" hidden></div>'
   }
@@ -295,50 +313,93 @@ function renderTrace(x, r) {
   }
 }
 
-function select(i) {
-  selected=i
-  tab=0
-  traceLocator=null
-  localStorage.setItem('diagnose-selection',JSON.stringify([batch.id,i]))
-  opened=new Set()
-  renderList()
-  detail()
-}
-function show(b) {
-  batch = b
-  $('#search').value = filter = ''
-  $('#cases').scrollTop = $('#cases').scrollLeft = 0
-  renderBatch()
-  select(0)
-}
 async function api(path, options) {
   const r=await fetch('/api/'+path,{...options,headers:{'X-Diagnose':'1'}})
   if(!r.ok) throw Error((await r.json()).detail || '请求失败')
   return r.json()
 }
 let revision=0
-async function loadBatch(id, index=0) {
+function applySelection(x) {
+  const line = x?.line ?? null
+  const reset = line !== selected || !current || !x
+  const changed = reset || JSON.stringify(current)!==JSON.stringify(x)
+  selected = line
+  current = x ?? null
+  if (reset) {
+    tab=0
+    traceLocator=null
+    opened=new Set()
+  }
+  if (x) localStorage.setItem('diagnose-selection-v2',JSON.stringify([batch.id,line]))
+  renderList()
+  if (changed) detail()
+}
+function samplePage(id, offset=0, anchor=null) {
+  const params=new URLSearchParams({offset,limit:config.workbench.pageSize,query:$('#search').value.trim(),state:filter||''})
+  if(anchor!==null) params.set('anchor',anchor)
+  return api(`batches/${id}/samples?${params}`)
+}
+function sampleDetail(id,line) {
+  return line == null ? Promise.resolve(null) : api(`batches/${id}/samples/${line}`)
+}
+async function select(line) {
+  const seq=++revision, id=batch.id
+  const x=await sampleDetail(id,line)
+  if(seq===revision) applySelection(x)
+}
+async function loadBatch(id, line=null, legacyIndex=null) {
   const seq=++revision
-  const b=await api('batches/'+id)
+  $('#search').value = filter = ''
+  const legacyOffset = legacyIndex===null?0:Math.floor(legacyIndex/config.workbench.pageSize)*config.workbench.pageSize
+  const [b,p]=await Promise.all([api(`batches/${id}?summary=true`),samplePage(id,legacyOffset,line)])
   if(seq!==revision) return
-  show(b)
-  if(index>0 && b.items[index]) select(index)
+  const target = p.items.find(x=>x.line===line) ?? p.items[legacyIndex===null?0:legacyIndex-p.offset] ?? p.items[0]
+  const x=await sampleDetail(id,target?.line)
+  if(seq!==revision) return
+  batch=b; page=p; selected=null; current=null; refreshRequired=false
+  $('#cases').scrollTop = $('#cases').scrollLeft = 0
+  renderBatch()
+  applySelection(x)
+}
+async function loadPage(offset) {
+  if (!batch) return
+  const seq=++revision, id=batch.id
+  const p=await samplePage(id,offset)
+  if(seq!==revision) return
+  const target=p.items.find(x=>x.line===selected) ?? p.items[0]
+  const x=await sampleDetail(id,target?.line)
+  if(seq!==revision) return
+  page=p
+  $('#cases').scrollTop=0
+  applySelection(x)
 }
 async function refresh(action) {
-  if (!batch || (!action && batch.done===batch.total)) return
-  const seq=++revision
-  const b=await api('batches/'+batch.id+(action?'/'+action:''),action?{method:'POST'}:undefined)
-  if(seq!==revision) return
-  const changed=JSON.stringify(item())!==JSON.stringify(b.items[selected])
-  batch=b
+  if (!batch || (!action && !refreshRequired && batch.done===batch.total)) return
+  const seq=action?++revision:revision, id=batch.id, line=selected
+  let b
+  if(action) {
+    b=await api(`batches/${id}/${action}?summary=true`,{method:'POST'})
+    if(batch?.id===id) {
+      batch=b
+      refreshRequired=true
+      renderBatch()
+    }
+  } else {
+    b=await api(`batches/${id}?summary=true`)
+  }
+  const p=await samplePage(id,page.offset)
+  if(seq!==revision || selected!==line) return
+  const target=p.items.find(x=>x.line===line) ?? p.items[0]
+  const x=await sampleDetail(id,target?.line)
+  if(seq!==revision || selected!==line) return
+  batch=b; page=p; refreshRequired=false
   renderBatch()
-  renderList()
-  if(changed) detail()
+  applySelection(x)
 }
 function failure(e) { notify(e.message || '刷新失败') }
 async function poll() {
   try { await refresh() } catch(e) { failure(e) }
-  setTimeout(poll,1400)
+  setTimeout(poll,config.workbench.pollIntervalMs)
 }
 function modal(title, html, footer='', wide=false) {
   dialog.classList.toggle('wide',wide)
@@ -360,16 +421,27 @@ function download(data, name) {
 function newBatch() {
   if (!config) return
   modal('新建批次',`<label for="file">样本文件 · JSONL</label><input id="file" type="file" accept=".jsonl,.ndjson">
-    <p class="note">UTF-8 编码，最多 500 条、10 MiB。每行包含 id、query、verdict 和日志来源。</p>
+    <p class="note">UTF-8 编码，样本数量不限。${config.maxUploadBytes===null?'文件大小不限。':`文件上限 ${esc(config.maxUploadBytes)} 字节。`}每行包含 id、query、verdict 和日志来源。</p>
     ${config.synthetic?'<div class="notice">演示模式只识别合成样本。<button class="text" data-do="template">下载示例文件</button></div>':''}
-    <label for="name">批次名称</label><input id="name" maxlength="90" placeholder="默认使用文件名">
+    <label for="name">批次名称</label><input id="name" maxlength="255" placeholder="默认使用文件名">
     <label for="provider">模型来源</label><select id="provider"><option value="" disabled>请选择模型来源</option>${config.providers.map(p=>
       `<option value="${esc(p.id)}" ${p.available?'':'disabled'}>${esc(p.name)}${p.available?'':' · 缺少服务端凭据'}</option>`).join('')}</select>
     <label for="model">模型</label><select id="model"></select>
-    <label for="level">调查等级</label><select id="level"><option value="basic">基础级 · 样本 Trace</option><option value="deep">深入级 · Trace 与已配置的扩展工具</option></select>
+    <label for="level">调查等级</label><select id="level">${config.levels.map(l=>`<option value="${esc(l.id)}">${esc(l.label)}${l.description?' · '+esc(l.description):''}</option>`).join('')}</select>
+    <label for="steps">最大调查步数（留空为不限）</label><input id="steps" type="number" min="1" step="1" placeholder="不限">
+    <label for="seconds">最长调查时间（秒，留空为不限）</label><input id="seconds" type="number" min="1" step="1" placeholder="不限">
     <p class="note">任务在服务器执行，批次和证据对本服务的所有用户可见。</p><p role="alert" class="fail" id="issue"></p>`,
     '<button data-do="close">取消</button><button class="primary" data-do="run">开始归因</button>')
   const source = $('#provider')
+  const level = $('#level')
+  level.value=config.defaultLevel
+  const showBudget=()=>{
+    const budget=config.levels.find(l=>l.id===level.value).budget
+    $('#steps').value=budget.steps??''
+    $('#seconds').value=budget.seconds??''
+  }
+  level.addEventListener('change',showBudget)
+  showBudget()
   source.value = config.providers.find(p=>p.available && p.id===config.defaultModel.provider)?.id ?? ''
   const showModels = () => {
     const models = config.providers.find(p=>p.available && p.id===source.value)?.models ?? []
@@ -386,11 +458,18 @@ function newBatch() {
 async function upload(button) {
   const file=$('#file').files[0]
   const issue=$('#issue')
-  if (!file || file.size>10*1024*1024) { issue.textContent='请选择 10 MiB 以内的样本文件';return }
+  if (!file) { issue.textContent='请选择样本文件';return }
+  if (config.maxUploadBytes!==null && file.size>config.maxUploadBytes) { issue.textContent='文件超过配置的上传大小上限';return }
+  if (['steps','seconds'].some(k=>!$('#'+k).validity.valid)) { issue.textContent='预算须为正整数，留空表示不限';return }
   button.disabled=true
   try {
     const name=$('#name').value.trim() || file.name.replace(/\.jsonl$/i,'')
     const params=new URLSearchParams({name,file:file.name,level:$('#level').value,provider:$('#provider').value,model:$('#model').value})
+    const defaults=config.levels.find(l=>l.id===$('#level').value).budget
+    for(const key of ['steps','seconds']){
+      const value=$('#'+key).value
+      if(value!==String(defaults[key]??'')) params.set(key,value||'null')
+    }
     const b=await api('batches?'+params,{method:'POST',body:file})
     dialog.close()
     await loadBatch(b.id)
@@ -411,11 +490,14 @@ function openTrace(id) {
   tab=2
   detail()
 }
-async function history() {
-  batches.splice(0,batches.length,...await api("batches"))
+async function history(offset=0) {
+  const result=await api(`batches?offset=${offset}&limit=${config.workbench.pageSize}`)
+  batches=result.items
+  batchHistoryOffset=result.offset
   modal('批次记录','<p class="note">服务器共享记录 · 按创建时间倒序</p>'+batches.map((b,i)=>
     `<div class="block"><div class="heading"><b>${esc(b.name)}</b><button data-do="open" data-id="${i}">查看</button></div>
-    <p class="note">${esc(b.time)} · ${b.done} / ${b.total} 条 · 失败 ${b.failed} 条 ${b.stopped?' · 已停止':''}</p></div>`).join(''))
+    <p class="note">${esc(b.time)} · ${b.done} / ${b.total} 条 · 失败 ${b.failed} 条 ${b.stopped?' · 已停止':''}</p></div>`).join(''),
+    `<button data-do="history-prev" ${offset===0?'disabled':''}>上一页</button><span class="note">${result.total?offset+1:0}–${offset+batches.length} / ${result.total}</span><button data-do="history-next" ${offset+batches.length>=result.total?'disabled':''}>下一页</button>`)
 }
 function help() {
   if (!config) return
@@ -448,7 +530,11 @@ document.addEventListener('click',e=>{
     case 'stop':
     case 'retry':refresh(action).catch(failure);break
     case 'export':location.href='/api/batches/'+batch.id+'/export';break
-    case 'sample':select(i);break
+    case 'sample':select(i).catch(failure);break
+    case 'page-prev':loadPage(Math.max(0,page.offset-page.limit)).catch(failure);break
+    case 'page-next':loadPage(page.offset+page.limit).catch(failure);break
+    case 'history-prev':history(Math.max(0,batchHistoryOffset-config.workbench.pageSize)).catch(failure);break
+    case 'history-next':history(batchHistoryOffset+config.workbench.pageSize).catch(failure);break
     case 'tab':if(i===2) openTrace();else {tab=i;detail()}break
     case 'toggle':
       if(opened.has(id)) opened.delete(id);else opened.add(id)
@@ -461,10 +547,14 @@ document.addEventListener('click',e=>{
     case 'trace-evidence':openTrace(id);break
     case 'logs':openTrace();break
     case 'filters':filters();break
-    case 'filter':filter=id;$('#menu').hidden=true;renderList();break
+    case 'filter':filter=id;$('#menu').hidden=true;loadPage(0).catch(failure);break
   }
 })
-$('#search').oninput=()=>batch && renderList()
+let searchTimer
+$('#search').oninput=()=>{
+  clearTimeout(searchTimer)
+  if(batch) searchTimer=setTimeout(()=>loadPage(0).catch(failure),200)
+}
 async function init() {
   config=await fetch('/api/config').then(r=>{if (!r.ok) throw Error();return r.json()})
   document.title = config.displayName
@@ -472,11 +562,21 @@ async function init() {
   $('.brand').setAttribute('aria-label',config.displayName)
   $('nav [data-do="home"]').textContent = config.displayName
   $('#mode').textContent=config.synthetic?'演示模式':'内部模式'
-  const all=await api('batches')
+  const latest=await api('batches?offset=0&limit=1')
   let keep=[]
-  try { keep=JSON.parse(localStorage.getItem("diagnose-selection") || "[]") } catch {}
-  setTimeout(poll,1400)
-  if(all.length) return loadBatch(...(all.some(b=>b.id===keep[0])?keep:[all[0].id]))
+  let legacy=[]
+  try {
+    keep=JSON.parse(localStorage.getItem("diagnose-selection-v2") || "[]")
+    if(!keep.length) legacy=JSON.parse(localStorage.getItem("diagnose-selection") || "[]")
+  } catch {}
+  setTimeout(poll,config.workbench.pollIntervalMs)
+  if(latest.items.length) {
+    try {
+      if(keep.length) return await loadBatch(keep[0],keep[1])
+      if(legacy.length) return await loadBatch(legacy[0],null,legacy[1])
+    } catch {}
+    return loadBatch(latest.items[0].id)
+  }
   if(config.synthetic){
     $('#detail').innerHTML='<div class="empty"><h2>用三条合成样本体验归因</h2><p>同样的亮度调节问题，比较不同执行路径和证据缺口。</p><button class="primary" data-do="demo">运行示例批次</button></div>'
     return

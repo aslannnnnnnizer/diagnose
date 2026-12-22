@@ -2,8 +2,8 @@
 import math
 
 
-def text(value, limit=4000):
-    return isinstance(value, str) and bool(value.strip()) and len(value) <= limit
+def text(value):
+    return isinstance(value, str) and bool(value.strip())
 
 
 def presentation(data):
@@ -11,7 +11,7 @@ def presentation(data):
         return None
     kind = data["kind"]
     items = data.get("items", [])
-    if not isinstance(items, list) or len(items) > 100:
+    if not isinstance(items, list):
         return None
     result = {"kind": kind, "items": []}
     if kind != "scores":
@@ -21,11 +21,11 @@ def presentation(data):
     if kind != "decision" and not items:
         return None
     for item in items:
-        if not isinstance(item, dict) or not text(item.get("label"), 256):
+        if not isinstance(item, dict) or not text(item.get("label")):
             return None
         entry = {"label": item["label"]}
         if "reason" in item:
-            if not text(item["reason"], 12000):
+            if not text(item["reason"]):
                 return None
             entry["reason"] = item["reason"]
         if kind == "scores":
@@ -33,7 +33,7 @@ def presentation(data):
             if type(score) not in (int, float) or type(maximum) not in (int, float) or not (0 <= score <= maximum < math.inf and maximum > 0):
                 return None
             refs = item.get("references", [])
-            if not isinstance(refs, list) or len(refs) > 100 or not all(text(ref) for ref in refs):
+            if not isinstance(refs, list) or not all(text(ref) for ref in refs):
                 return None
             entry.update(score=score, maxScore=maximum, references=refs)
         elif kind == "checks":

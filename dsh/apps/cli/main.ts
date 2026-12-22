@@ -15,6 +15,8 @@ const ctx = new Context()
 const finished = Promise.withResolvers<number>()
 ctx.provide('appExit', (code:number) => finished.resolve(code))
 ctx.baseUrl = pathToFileURL(process.cwd()).href+'/'
+const {enabled: pruneEnabled, ...pruning} = settings.pruner
+const {enabled: repeatEnabled, ...repeat} = settings.repeatToolReminder
 const config = {
   'system-prompt': { personaPrefix: settings.prompt },
   'agent-default-model': { provider:settings.providerId, model:settings.model },
@@ -28,16 +30,20 @@ const config = {
   'sandbox-policy': {mode:'read-only',workspaceRoot: process.cwd()},
   approval:{policy:'ask'},
   'skill-filesystem':{includeDefaultRoots:false,customSkillDirs:settings.skills},
-  'compaction-basic':{headroomTokens:4096,...settings.compaction},
-  'tool-result-pruner': settings.pruner??{thresholdChars:8192,headChars:4096,tailChars:1024},
-  'repeat-tool-reminder':{thresholds:[3,5,8],argumentsPreviewChars:500},
+  'compaction-basic': settings.compaction,
+  'tool-result-pruner': pruning,
+  'repeat-tool-reminder': repeat,
+  'agent-loop': {maxParallelToolCalls: settings.maxParallelToolCalls},
+  'tool-skill': {catalogDescriptionMaxLength: settings.skillCatalogDescriptionMaxLength},
 }
 const debug = process.env.DIAGNOSE_DEBUG === '1'
 try {
   await ctx.plugin(Loader)
   for (const [key,value] of Object.entries(catalog)) ctx.loader.builtins[key]=value
   ctx.loader.builtins.diagnosis=monitor(settings)
-  const profile=rows.map(row=>({...row,name:'cordis:'+row.name,config:config[row.id]??row.config??{}}))
+  const profile=rows.filter(row => (row.id !== 'tool-result-pruner' || pruneEnabled)
+    && (row.id !== 'repeat-tool-reminder' || repeatEnabled))
+    .map(row=>({...row,name:'cordis:'+row.name,config:config[row.id]??row.config??{}}))
   const runner=profile.pop()
   await ctx.loader.root.update([...profile,
     {id:'diagnosis',name:'cordis:diagnosis'},

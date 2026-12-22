@@ -1,11 +1,9 @@
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { open, realpath } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { ToolArgsError } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 
-const resourceSizeLimit = 1024 * 1024
-const readWindow = 4_000
 const id = { type: 'string', minLength: 1, maxLength: 128 }
 export const checkPrefix = 'DIAGNOSE_CHECK_ID='
 
@@ -21,16 +19,22 @@ function output(render: (value: any) => string): ToolDefinition['output'] {
 }
 
 function validateReport(settings, report, signal: AbortSignal): Promise<any> {
-  const data = JSON.stringify({ report, snapshot: settings.snapshot, catalog: settings.catalog })
+  const data = JSON.stringify({ report, snapshot: settings.snapshot, catalog: settings.catalog,
+    validationFeedback: settings.validationFeedback })
   return new Promise((resolveResult, reject) => {
-    const child = execFile(settings.python, ['-m', 'backend.submit', resolve('observations.jsonl')], {
-      cwd: settings.root, signal, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
-    }, (error, stdout) => {
-      if (error) { reject(new Error('报告校验进程未能完成')); return }
-      try { resolveResult(JSON.parse(stdout)) } catch { reject(new Error('报告校验响应不可用')) }
+    const child = spawn(settings.python, ['-m', 'backend.submit', resolve('observations.jsonl')], {
+      cwd: settings.root, signal, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
     })
-    child.stdin?.on('error', () => {})
-    child.stdin?.end(data)
+    const chunks: string[] = []
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', chunk => chunks.push(chunk))
+    child.on('error', () => reject(new Error('报告校验进程未能完成')))
+    child.on('close', code => {
+      if (code !== 0) { reject(new Error('报告校验进程未能完成')); return }
+      try { resolveResult(JSON.parse(chunks.join(''))) } catch { reject(new Error('报告校验响应不可用')) }
+    })
+    child.stdin.on('error', () => {})
+    child.stdin.end(data)
   })
 }
 
@@ -39,11 +43,12 @@ function containsPath(directory: string, path: string) {
   return offset === '' || (!isAbsolute(offset) && offset !== '..' && !offset.startsWith('..' + sep))
 }
 
-async function readResource(args: ResourceRead | undefined, roots: string[], skills: Map<string, string>, signal: AbortSignal) {
+async function readResource(args: ResourceRead | undefined, roots: string[], skills: Map<string, string>, signal: AbortSignal,
+  limits: { maxFileBytes: number | null; pageChars: number | null }) {
   const base = typeof args?.skill === 'string' ? skills.get(args.skill) : undefined
   const path = args?.path
   const offset = args?.offset ?? 0
-  if (!base || typeof path !== 'string' || path.length > 512 || isAbsolute(path) || /[:\0]/.test(path)
+  if (!base || typeof path !== 'string' || isAbsolute(path) || /[:\0]/.test(path)
     || path.split(/[\\/]/).includes('..') || !/\.(md|txt)$/i.test(path)
     || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
     throw new ToolArgsError(['请选择已加载 Skill 中的 Markdown 或文本资料，并使用相对路径'])
@@ -59,20 +64,38 @@ async function readResource(args: ResourceRead | undefined, roots: string[], ski
     const file = await open(actual, 'r')
     try {
       const stat = await file.stat()
-      if (!stat.isFile() || stat.size > resourceSizeLimit) throw new ToolArgsError(['资料类型或大小超出读取范围'])
-      const bytes = Buffer.alloc(stat.size + 1)
-      let count = 0
-      while (count < bytes.length) {
-        signal.throwIfAborted()
-        const { bytesRead } = await file.read(bytes, count, bytes.length - count, count)
-        if (!bytesRead) break
-        count += bytesRead
+      if (!stat.isFile() || (limits.maxFileBytes !== null && stat.size > limits.maxFileBytes)) {
+        throw new ToolArgsError(['资料类型或大小超出读取范围'])
       }
-      if (count !== stat.size) throw new ToolArgsError(['资料已变更，请重新读取'])
-      const content = Array.from(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, count)))
-      if (offset > content.length) throw new ToolArgsError(['读取偏移超出资料范围'])
-      return { text: content.slice(offset, offset + readWindow).join(''),
-        nextOffset: offset + readWindow < content.length ? offset + readWindow : null }
+      // Use Unicode code-point offsets, matching the previous paging contract.
+      // Read only through the end of the requested page plus one character.
+      const decoder = new TextDecoder('utf-8', { fatal: true })
+      const parts: string[] = []
+      let seen = 0, hasMore = false, readBytes = 0
+      const end = limits.pageChars === null ? null : offset + limits.pageChars
+      const collect = (text: string) => {
+        const points = Array.from(text)
+        const start = Math.max(0, offset-seen)
+        const stop = end === null ? points.length : Math.min(points.length, Math.max(0,end-seen))
+        if (stop > start) parts.push(points.slice(start,stop).join(''))
+        seen += points.length
+        hasMore = end !== null && seen > end
+      }
+      const buffer = Buffer.alloc(64 * 1024)
+      while (!hasMore) {
+        signal.throwIfAborted()
+        const {bytesRead} = await file.read(buffer, 0, buffer.length, readBytes)
+        if (!bytesRead) break
+        readBytes += bytesRead
+        collect(decoder.decode(buffer.subarray(0, bytesRead), {stream:true}))
+      }
+      if (!hasMore) collect(decoder.decode())
+      const after = await file.stat()
+      if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || (!hasMore && readBytes !== stat.size)) {
+        throw new ToolArgsError(['资料已变更，请重新读取'])
+      }
+      if (offset > seen) throw new ToolArgsError(['读取偏移超出资料范围'])
+      return { text: parts.join(''), nextOffset: hasMore ? end : null }
     } finally {
       await file.close()
     }
@@ -103,9 +126,9 @@ export function registerTools(ctx, settings, skills: Map<string, string>,
   } satisfies ToolDefinition)
   if (settings.skills.length) ctx.tools.register({
     name: 'read_skill_resource', host: 'independent', description: '按相对路径分页读取已加载 Skill 的 Markdown 或文本资料。',
-    parameters: { type: 'object', properties: {skill: id, path: {type: 'string', maxLength: 512},
+    parameters: { type: 'object', properties: {skill: id, path: {type: 'string'},
       offset: {type: 'integer', minimum: 0}}, required: ['skill', 'path'], additionalProperties: false },
     output: output(value => value.text + (value.nextOffset === null ? '' : `\n[资料未读完，下一次 offset=${value.nextOffset}]`)),
-    async execute(args, exec) { return readResource(args as ResourceRead, settings.skills, skills, exec.signal) },
+    async execute(args, exec) { return readResource(args as ResourceRead, settings.skills, skills, exec.signal, settings.skillResources) },
   } satisfies ToolDefinition)
 }

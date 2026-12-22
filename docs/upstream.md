@@ -5,7 +5,7 @@
 | 范围 | 实际处理 |
 | --- | --- |
 | 工作区 476 包 | 81 保留，4 修改，38 源码隔离，353 删除。逐包见 [清单](inventory.md) |
-| dsh/apps/cli/main.ts | 以单任务入口取代通用启动入口。只装配选定 Cordis 内置模块，拒绝失活依赖。无自动安装、用户配置发现或交互模式 |
+| dsh/apps/cli/main.ts | 以单任务入口取代通用启动入口。只装配选定 Cordis 内置模块，拒绝失活依赖。配置化原生工具并行、Skill 目录、重复调用提醒及上下文策略，默认关闭自动压缩和工具裁剪。无自动安装、用户配置发现或交互模式 |
 | dsh/packages/bundle/{base,headless}/cordis.patch.yml | 缩减基础插件，固定 stdin 与 JSON，按配置额外挂载 MCP Client。Headless 的 src 沿用上游 |
 | dsh 下保留包的 src | 按上游目录复制源码。78 个包在 dsh/paths.json 中提供源码入口，其中包含 Headless。外加平台二进制家族按锁文件选择 |
 | dsh/packages/llm/llm-pi-ai | Provider 配置加入 `requestBodyExtras`。适配器可为指定工具优先启用或强制启用 pi-ai 的严格 JSON Schema 解码 |

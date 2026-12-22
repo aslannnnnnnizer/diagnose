@@ -8,6 +8,7 @@ type Mode = 'observe' | 'enforce'
 export type InvestigationRole = 'declaration' | 'execution' | 'report' | 'reference'
 type Call = { id: string; role: InvestigationRole }
 type Assessment = { callIds: string[]; text: string }
+type FeedbackBudget = { maxIssues: number | null; maxFeedbackChars: number | null }
 const assessmentSchema: ToolDefinition['parameters'] = {
   type: 'object',
   properties: {
@@ -35,13 +36,17 @@ export class InvestigationDeclarations {
   private readonly evidenceCalls = new Map<string, string>()
   private readonly pending = new Set<string>()
   private readonly checkIds = new Map<string, string>()
+  private readonly nativeIds = new Map<string, string>()
 
-  constructor(private readonly mode: Mode, private readonly emit: (event: object) => void) {}
+  constructor(private readonly mode: Mode, private readonly emit: (event: object) => void,
+    private readonly feedback: FeedbackBudget) {}
 
   begin(step: number, calls: Call[]) {
     for (const call of calls) {
       if (call.role !== 'declaration' && call.role !== 'report' && !this.checkIds.has(call.id)) {
-        this.checkIds.set(call.id, `C${String(this.checkIds.size + 1).padStart(2, '0')}`)
+        const checkId = `C${String(this.checkIds.size + 1).padStart(2, '0')}`
+        this.checkIds.set(call.id, checkId)
+        this.nativeIds.set(checkId, call.id)
       }
     }
     this.round = {
@@ -69,8 +74,34 @@ export class InvestigationDeclarations {
     return this.checkIds.get(callId) ?? callId
   }
 
-  pendingAfterCompaction() {
-    return [...this.pending].slice(0, 60).map(id => this.reference(id))
+  pendingReferences() {
+    return [...this.pending].map(id => this.reference(id))
+  }
+
+  private feedbackMessage(issues: string[]) {
+    const unique = [...new Set(issues)]
+    const {maxIssues, maxFeedbackChars} = this.feedback
+    const included: string[] = []
+    let chars = 0
+    for (const issue of unique) {
+      if ((maxIssues !== null && included.length >= maxIssues)
+          || (maxFeedbackChars !== null && chars + issue.length > maxFeedbackChars)) break
+      included.push(issue)
+      chars += issue.length + 1
+    }
+    let message = included.join('。')
+    if (included.length < unique.length) {
+      let omitted = `另有 ${unique.length - included.length} 项校验问题未显示`
+      if (maxFeedbackChars !== null) {
+        while (included.length && `${included.join('。')}。${omitted}`.length > maxFeedbackChars) {
+          included.pop()
+          omitted = `另有 ${unique.length - included.length} 项校验问题未显示`
+        }
+      }
+      message = included.length ? `${included.join('。')}。${omitted}` : omitted
+    }
+    return (maxFeedbackChars === null ? message : message.slice(0, maxFeedbackChars))
+      + `。待判断检查编号：${this.pendingReferences().join('、') || '无'}`
   }
 
   check(callId: string, role: InvestigationRole, question: unknown): string | undefined {
@@ -117,7 +148,7 @@ export class InvestigationDeclarations {
     const round = this.round
     if (!round || !this.hasPending()) throw new ToolArgsError(['没有尚待判断的新检查，请继续取证或提交报告'])
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      throw new ToolArgsError(['声明须为包含 assessments 的对象'])
+      throw new ToolArgsError([this.feedbackMessage(['声明须为包含 assessments 的对象'])])
     }
     const input = value as Record<string, unknown>
     const issues: string[] = []
@@ -128,8 +159,8 @@ export class InvestigationDeclarations {
     if (typeof assessments === 'string') {
       try { assessments = JSON.parse(assessments) } catch {}
     }
-    if (!Array.isArray(assessments) || assessments.length > 30) {
-      throw new ToolArgsError(['assessments 须为最多 30 条的数组'])
+    if (!Array.isArray(assessments)) {
+      throw new ToolArgsError([this.feedbackMessage(['assessments 须为数组'])])
     }
     let savedJudgments = 0
     for (const [index, item] of assessments.entries()) {
@@ -142,19 +173,18 @@ export class InvestigationDeclarations {
       }
       const invalid = validateJsonSchemaValue(assessmentSchema, candidate, `assessments[${index}]`)
       if (invalid.length) {
-        issues.push(...invalid.slice(0, 3))
+        issues.push(...invalid)
         continue
       }
       const assessment = candidate as Assessment
-      if (!assessment.text.trim() || assessment.text.length > 500 ||
-          assessment.callIds.length > 30) {
-        issues.push(`assessments[${index}] 的判断文本须为 1 至 500 字，引用最多 30 项`)
+      if (!assessment.text.trim()) {
+        issues.push(`assessments[${index}] 的判断文本须非空`)
         continue
       }
       const callIds = new Set<string>()
       const invalidRefs: string[] = []
       for (const ref of assessment.callIds) {
-        const alias = [...this.checkIds].find(([, shortId]) => shortId === ref)?.[0]
+        const alias = this.nativeIds.get(ref)
         const native = this.checkIds.has(ref) || this.completed.has(ref) ? ref : undefined
         const candidates = new Set([alias, native, this.evidenceCalls.get(ref)].filter(id => id !== undefined))
         const id = candidates.values().next().value
@@ -162,14 +192,11 @@ export class InvestigationDeclarations {
         else invalidRefs.push(ref)
       }
       if (invalidRefs.length || !callIds.size) {
-        const available = [...this.pending].filter(id => round.earlierCalls.has(id)).slice(0, 10).map(id => this.reference(id))
-        const refs = invalidRefs.slice(0, 5).map(ref => ref.slice(0, 80))
-        issues.push(`assessments[${index}] ${refs.length ? `无效引用 ${JSON.stringify(refs)}` : '缺少有效引用'}；待判断检查编号：${available.join('、') || '无'}`)
+        issues.push(`assessments[${index}] ${invalidRefs.length ? `无效引用 ${JSON.stringify(invalidRefs)}` : '缺少有效引用'}${callIds.size ? `；有效引用 ${[...callIds].map(id => this.reference(id)).join('、')}` : ''}`)
       }
       if (!callIds.size) continue
       if (![...callIds].some(id => this.pending.has(id))) {
-        const available = [...this.pending].filter(id => round.earlierCalls.has(id)).slice(0, 10).map(id => this.reference(id))
-        issues.push(`assessments[${index}] 没有关联尚待判断的新检查；待判断检查编号：${available.join('、') || '无'}。请继续取证或提交报告`)
+        issues.push(`assessments[${index}] 没有关联尚待判断的新检查。请继续取证或提交报告`)
         continue
       }
       for (const id of callIds) this.pending.delete(id)
@@ -177,8 +204,8 @@ export class InvestigationDeclarations {
       this.emit({ type: 'judgment', step: round.step, callIds: [...callIds], evidenceIds: [...evidenceIds], text: assessment.text.trim() })
       savedJudgments++
     }
-    const message = [...new Set(issues)].join('。')
-    if (!savedJudgments) throw new ToolArgsError([message || '未提供新的判断，请继续取证或提交报告'])
+    const message = issues.length ? this.feedbackMessage(issues) : ''
+    if (!savedJudgments) throw new ToolArgsError([message || this.feedbackMessage(['未提供新的判断，请继续取证或提交报告'])])
     if (message) this.notice(callId, message)
     return message ? `有效条目已保存。请修正：${message}` : '调查声明已保存。'
   }

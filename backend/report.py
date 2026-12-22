@@ -1,12 +1,11 @@
 import re
 from graphlib import CycleError, TopologicalSorter
-from itertools import islice
 from jsonschema import Draft202012Validator
-from .settings import ROOT, read
+from .settings import DEFAULT_VALIDATION_FEEDBACK, ROOT, read
 
 validators = {
     version: Draft202012Validator(read(ROOT/"diagnosis/schemas"/filename))
-    for version, filename in enumerate(("report.json", "report-v2.json", "report-v3.json"), 1)
+    for version, filename in enumerate(("report.json", "report-v2.json", "report-v3.json", "report-v4.json"), 1)
 }
 
 
@@ -54,19 +53,32 @@ def interrupt_observations(history):
             entry["result"] = {"status": "interrupted", "reason": "调查已中断，未取得工具结果"}
 
 
-def reject_issues(issues):
+def reject_issues(issues, feedback=None):
     if not issues:
         return
-    lines = []
-    size = 0
+    feedback = {**DEFAULT_VALIDATION_FEEDBACK, **(feedback or {})}
+    max_issues, max_chars = feedback["maxIssues"], feedback["maxFeedbackChars"]
+    lines, size = [], 0
     for issue in issues:
-        if len(lines) >= 8 or size + len(issue) > 2200:
+        if ((max_issues is not None and len(lines) >= max_issues)
+                or (max_chars is not None and size + len(issue) > max_chars)):
             break
         lines.append(issue)
         size += len(issue) + 1
     if len(lines) < len(issues):
-        lines.append("还有未列出的校验问题，请修复以上问题后重新提交。")
-    raise ValueError("\n".join(lines))
+        omitted = f"还有未列出的校验问题（{len(issues)-len(lines)} 项），请修复以上问题后重新提交。"
+        if max_chars is None:
+            lines.append(omitted)
+        else:
+            while lines and len("\n".join([*lines,omitted])) > max_chars:
+                lines.pop()
+                omitted = f"还有未列出的校验问题（{len(issues)-len(lines)} 项），请修复以上问题后重新提交。"
+            if not lines:
+                available = max(0, max_chars-len(omitted)-1)
+                lines.append(issues[0][:available])
+            lines.append(omitted)
+    message = "\n".join(lines).strip()
+    raise ValueError(message if max_chars is None else message[:max_chars])
 
 
 def schema_issue(error):
@@ -81,10 +93,10 @@ def schema_issue(error):
     return f"{field} {detail}"
 
 
-def validate(report, history, snapshot):
+def validate(report, history, snapshot, feedback=None):
     version = report.get("version") if isinstance(report, dict) else None
-    schema = validators[version] if type(version) is int and version in validators else validators[3]
-    reject_issues([schema_issue(error) for error in islice(schema.iter_errors(report), 9)])
+    schema = validators[version] if type(version) is int and version in validators else validators[4]
+    reject_issues([schema_issue(error) for error in schema.iter_errors(report)], feedback)
     refs = {h["result"]["id"] for h in history if h["kind"]=="execution"
             and h["result"].get("status")=="ok" and h["result"].get("snapshot")==snapshot
             and h["result"].get("id")}
@@ -138,14 +150,14 @@ def validate(report, history, snapshot):
     if root_issues:
         root_issues[0] += "。若没有可确认的根因，保留已核实发现，填写 roots=[] 及具体 gaps，insufficient 同样是有效完成状态"
     groups = (root_issues, link_issues, finding_issues)
-    reject_issues([group[0] for group in groups if group] + [issue for group in groups for issue in group[1:]])
+    reject_issues([group[0] for group in groups if group] + [issue for group in groups for issue in group[1:]],feedback)
     return "submitted" if report["roots"] else "insufficient"
 
 
-def accept(report, history, snapshot, catalog):
-    if not isinstance(report, dict) or report.get("version") != 3:
-        raise ValueError("请按 version 3 提交报告")
-    status = validate(report, history, snapshot)
+def accept(report, history, snapshot, catalog, feedback=None):
+    if not isinstance(report, dict) or report.get("version") != 4:
+        raise ValueError("请按 version 4 提交报告")
+    status = validate(report, history, snapshot, feedback)
     categories = report.get("findingCategories", [])
     if catalog is None:
         if categories:

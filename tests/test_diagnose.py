@@ -56,7 +56,7 @@ def test_native_session_and_tools(chain,model):
     assert "问题样本归因调查员" in str(model.record[0])
     assert "device-check" in str(model.record[0])
     assert all("kb__" not in str(r["tools"]) for r in model.record[:5])
-    assert chain["report"]["version"] == 3
+    assert chain["report"]["version"] == 4
     assert {c["findingId"]: c["name"] for c in chain["report"]["findingCategories"]} == {
         "intent": "分发错误", "service": "分发错误", "action": "执行错误",
     }
@@ -122,8 +122,8 @@ def test_independent_conflict_neutral(tmp_path,model,chain):
 
 @pytest.mark.parametrize("phase",["compaction/prune","compaction/summary"])
 def test_pressure(tmp_path,model,phase):
-    extra = {} if phase.endswith("prune") else dict(compaction={"retainTokens":0},
-        pruner={"thresholdChars":500000,"headChars":4096,"tailChars":1024})
+    extra = dict(compaction={"auto":True},pruner={"enabled":True}) if phase.endswith("prune") else dict(
+        compaction={"auto":True,"retainTokens":0},pruner={"enabled":False})
     result=investigate(tmp_path,model,7,**extra)
     assert result["status"]=="submitted"
     assert phase in [e["phase"] for e in result["events"]]
@@ -732,3 +732,229 @@ def test_category_unknown_and_skill_boundary(tmp_path, model, monkeypatch, chain
     attempt = investigate(tmp_path,model,1)
     entry = next(h for h in attempt["history"] if h["tool"]=="read_skill_resource")
     assert attempt["status"]=="submitted" and entry["result"]["status"]=="error"
+
+
+def test_large_batch_pagination_budget_and_streaming_export(tmp_path):
+    app = create(tmp_path)
+    client = TestClient(app)  # No lifespan scheduler is needed for the upload contract.
+    headers = {"X-Diagnose": "1"}
+    first = dict(case(1), verdict="x" * (10 * 1024 * 1024))
+    rows = [first] + [case(i) for i in range(2, 502)] + [case(2)]
+    raw = b"\xef\xbb\xbf" + b"\n".join(json.dumps(row, ensure_ascii=False).encode() for row in rows)
+    # A late decoding failure must roll back even after valid rows were parsed.
+    assert client.post("/api/batches", headers=headers, content=b'{"id":1,"query":"x","verdict":"x"}\n\xff').status_code == 422
+    assert client.get("/api/batches").json() == []
+    bid = client.post("/api/batches?steps=null&seconds=900", headers=headers, content=raw).json()["id"]
+    path = "/api/batches/" + bid
+    summary = client.get(path+"?summary=true").json()
+    assert summary["total"] == 502 and "items" not in summary
+    assert summary["budget"] == {"steps": None, "seconds": 900}
+    page = client.get(path+"/samples?limit=30&anchor=501").json()
+    assert page["total"] == 502 and page["offset"] == 480
+    assert page["items"][-2]["line"] == 501 and "verdict" not in page["items"][0]
+    assert client.get(path+"/samples?state=prep").json()["total"] == 1
+    assert client.get(path+"/samples?query=501").json()["items"][0]["line"] == 501
+    assert client.get(path+"/samples/1").json()["verdict"] == first["verdict"]
+    assert len(client.get(path+"/export").text.splitlines()) == 502
+    assert client.get("/api/batches?offset=0&limit=1").json()["items"][0]["id"] == bid
+    stopped = client.post(path+"/stop?summary=true", headers=headers).json()
+    assert stopped["done"] == 502 and "items" not in stopped
+    retried = client.post(path+"/retry?summary=true", headers=headers).json()
+    assert retried["done"] == 1 and retried["budget"] == summary["budget"]
+    store = Store(tmp_path)
+    assert json.loads(store.claim()["selection"])["budget"] == summary["budget"]
+
+
+def test_configured_limits_and_custom_levels(tmp_path, monkeypatch):
+    cfg = deepcopy(Settings().cfg)
+    cfg.update(preparation=str(ROOT/"examples/prepare.py"), categoryCatalog=str(ROOT/"examples/categories.json"),
+               maxUploadBytes=500, concurrency=64, defaultLevel="extended",
+               levels={"extended":{"label":"Extended","budget":{"steps":None,"seconds":500}}})
+    config = tmp_path/"config.json"
+    config.write_text(json.dumps(cfg), encoding="utf8")
+    monkeypatch.setenv("EXAMPLE_KEY", "synthetic")
+    settings = Settings(config)
+    assert settings.concurrency == 64
+    assert settings.default_level == "extended" and [x["id"] for x in settings.level_choices()] == ["extended"]
+    client = TestClient(create(tmp_path/"data", config))
+    headers = {"X-Diagnose":"1"}
+    assert client.post("/api/batches", headers=headers, content=b"x"*501).status_code == 413
+    raw = json.dumps(case(1)).encode()
+    assert client.post("/api/batches?level=basic",headers=headers,content=raw).status_code == 422
+    bid=client.post("/api/batches?seconds=null",headers=headers,content=raw).json()["id"]
+    result=client.get("/api/batches/"+bid+"?summary=true").json()
+    assert result["level"] == "extended" and result["budget"] == {"steps":None,"seconds":None}
+    job=Store(tmp_path/"data").claim()
+    assert json.loads(job["selection"])["budget"] == result["budget"]
+
+
+def test_default_full_context_and_pending_reminder(tmp_path, model):
+    before = len(model.record)
+    result = investigate(tmp_path, model, 7, steps=None)
+    assert result["status"] == "submitted"
+    assert not any(event["phase"].startswith("compaction/") or event["phase"]=="context_pruned"
+                   for event in result["events"])
+    proof = next(h["result"] for h in result["history"] if h["check"].get("target")=="action")
+    assert len(proof["value"]["padding"]) == 270000
+    requests = model.record[before:]
+    assert any("z"*270000 in str(request["messages"]) for request in requests)
+    assert any("待判断取证调用号" in str(request["messages"]) for request in requests)
+
+
+def test_v4_without_content_caps_and_legacy_v3(chain):
+    report = deepcopy(chain["report"])
+    report.pop("categoryCatalogVersion")
+    for category in report["findingCategories"]:
+        category.pop("name")
+    legacy = dict(report, version=3)
+    assert validate(legacy,chain["history"],chain["snapshot"]) == "submitted"
+    report["summary"] = "x" * 5000
+    report["suggestions"] = [str(i) for i in range(120)]
+    assert accept(report,chain["history"],chain["snapshot"],Settings().category_catalog())[0] == "submitted"
+    with pytest.raises(ValueError):
+        validate(dict(report, version=3),chain["history"],chain["snapshot"])
+    long_item = {"label":"x"*300,"score":1,"maxScore":2,"reason":"x"*13000,"references":["x"*5000]*110}
+    view = presentation({"kind":"scores","items":[long_item]*101})
+    assert len(view["items"]) == 101 and view["items"][0] == long_item
+
+
+def test_unbounded_declarations_cover_pending_checks(tmp_path, model, monkeypatch):
+    phase = 0
+    evidence = []
+
+    def many_checks(payload):
+        nonlocal phase, evidence
+        phase += 1
+        if phase == 1:
+            return [("mcp__trace__read", {"target":"action","question":f"check {n}"}) for n in range(65)]
+        text = str(payload["messages"])
+        if phase == 2:
+            for message in payload["messages"]:
+                if message["role"] == "tool":
+                    match = message["content"]
+                    if isinstance(match,list):
+                        match = match[0]["text"]
+                    if '"locator"' in match:
+                        evidence.append(json.JSONDecoder().raw_decode(match[match.index("{"):])[0]["id"])
+            assert len(evidence) == 65 and "C65" in text and "待判断取证调用号" in text
+            return [("declare_investigation", {"assessments":[{"callIds":["bad-ref"],"text":"bad"}]})]
+        if phase == 3:
+            assert "bad-ref" in text and "C01" in text and "C65" in text
+            assertions = [{"callIds":[f"C{n:02}" for n in range(1,34)],"text":"x"*600}]
+            assertions.extend({"callIds":[f"C{n:02}"],"text":"verified"} for n in range(34,66))
+            return [("declare_investigation", {"assessments":assertions})]
+        report = dict(version=4,phenomenon="x",summary="x",findings=[
+            dict(id="action",label="x",expected="x",actual="y",impact="supported",evidence=evidence)],
+            links=[],roots=["action"],gaps=[],suggestions=[],
+            findingCategories=[dict(findingId="action",categoryId="execution")])
+        return [("submit_report",{"report":report})]
+
+    monkeypatch.setattr(model_fixture,"decide",many_checks)
+    result = investigate(tmp_path,model,2)
+    assert result["status"] == "submitted"
+    assert len(result["judgments"]) == 33
+    assert len(result["judgments"][0]["text"]) == 600
+    assert len(result["judgments"][0]["callIds"]) == 33
+    assert len({cid for j in result["judgments"] for cid in j["callIds"]}) == 65
+
+
+def test_context_overflow_preserves_observations(tmp_path):
+    class OverflowHandler(model_fixture.Handler):
+        def do_POST(self):
+            if len(self.server.record) < 2:
+                return super().do_POST()
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({"error":{"message":"This model's maximum context length has been exceeded",
+                "type":"invalid_request_error","code":"context_length_exceeded"}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type","application/json")
+            self.send_header("Content-Length",str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1",0),OverflowHandler)
+    server.record = []
+    thread = threading.Thread(target=server.serve_forever,daemon=True)
+    thread.start()
+    try:
+        result = investigate(tmp_path,server,1)
+        assert result["status"] == "context_overflow"
+        assert any(h["result"].get("id") for h in result["history"])
+        assert not result.get("report")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_skill_resource_paging_large_unicode_file(tmp_path, model, monkeypatch):
+    skill = tmp_path/"skills"/"device-check"
+    (skill/"references").mkdir(parents=True)
+    (skill/"SKILL.md").write_text((ROOT/"examples/skills/device-check/SKILL.md").read_text("utf8"),encoding="utf8")
+    document = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳" + "字"*400000
+    (skill/"references/routing.md").write_text(document,encoding="utf8")
+    phase = 0
+
+    def read_pages(payload):
+        nonlocal phase
+        phase += 1
+        if phase == 1:
+            return [("skill", {"name":"device-check"})]
+        args = {"skill":"device-check","path":"references/routing.md"}
+        if phase == 2:
+            return [("read_skill_resource",args)]
+        if phase == 3:
+            assert document[:8] in str(payload["messages"]) and "offset=8" in str(payload["messages"])
+            return [("read_skill_resource",dict(args,offset=8))]
+        assert document[8:16] in str(payload["messages"]) and "offset=16" in str(payload["messages"])
+        return [("submit_report",{"report":dict(version=4,phenomenon="x",summary="x",findings=[],
+            links=[],roots=[],gaps=["无执行证据"],suggestions=[],findingCategories=[])})]
+
+    monkeypatch.setattr(model_fixture,"decide",read_pages)
+    result = investigate(tmp_path,model,1,skills=[str(skill.parent)],
+                         skillResources={"maxFileBytes":None,"pageChars":8})
+    assert result["status"] == "insufficient"
+    assert [h["result"]["status"] for h in result["history"] if h["tool"]=="read_skill_resource"] == ["loaded","loaded"]
+
+
+def test_configurable_report_feedback_reaches_model(tmp_path, model, monkeypatch):
+    original = model_fixture.decide
+    submitted = False
+
+    def decide(payload):
+        nonlocal submitted
+        actions = original(payload)
+        if not isinstance(actions,list) or not any(tool=="submit_report" for tool,_ in actions):
+            return actions
+        if not submitted:
+            submitted = True
+            report = next(args["report"] for tool,args in actions if tool=="submit_report")
+            report["findings"].extend(dict(id=f"bad-{i}",label="x",expected="x",actual="y",
+                                          impact="uncertain",evidence=[f"invalid-proof-{i}"]) for i in range(60))
+        else:
+            feedback = "\n".join(str(message["content"]) for message in payload["messages"] if message["role"]=="tool")
+            assert "invalid-proof-59" in feedback and len(feedback) > 2400
+        return actions
+
+    monkeypatch.setattr(model_fixture,"decide",decide)
+    result = investigate(tmp_path,model,1,validationFeedback={"maxIssues":80,"maxFeedbackChars":20000})
+    assert result["status"] == "submitted" and "invalid-proof-59" in result["corrections"][0]
+
+
+def test_large_v4_report_crosses_old_subprocess_buffer(tmp_path, model, monkeypatch):
+    original = model_fixture.decide
+    # JSON ASCII encoding makes this validated result larger than the old
+    # 8 MiB stdout buffer even though it is a single legitimate text field.
+    long_summary = "据" * 1450000
+
+    def decide(payload):
+        actions = original(payload)
+        if isinstance(actions, list):
+            for tool,args in actions:
+                if tool == "submit_report":
+                    args["report"]["summary"] = long_summary
+        return actions
+
+    monkeypatch.setattr(model_fixture,"decide",decide)
+    result = investigate(tmp_path,model,2)
+    assert result["status"] == "submitted" and result["report"]["summary"] == long_summary

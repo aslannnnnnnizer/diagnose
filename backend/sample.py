@@ -3,11 +3,13 @@
 import json
 
 
-def parse(raw):
-    rows, ids = [], set()
-    for line, text in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
+def parse_lines(lines):
+    ids = set()
+    count = 0
+    for line, text in enumerate(lines, 1):
         if not text.strip():
             continue
+        count += 1
         try:
             row = json.loads(text)
             if not isinstance(row, dict):
@@ -21,12 +23,15 @@ def parse(raw):
                     or not ((isinstance(verdict, str) and verdict.strip()) or isinstance(verdict, dict) and verdict)):
                 raise ValueError()
             ids.add(row["id"])
-            rows.append((line, json.dumps(row), "pending"))
+            yield line, json.dumps(row), "pending"
         except (ValueError, TypeError, RecursionError):
-            rows.append((line, json.dumps(dict(id=f"line-{line}", query="无效样本", verdict="")), "invalid_row"))
-    if not 1 <= len(rows) <= 500:
-        raise ValueError("row count")
-    return rows
+            yield line, json.dumps(dict(id=f"line-{line}", query="无效样本", verdict="")), "invalid_row"
+    if not count:
+        raise ValueError("empty batch")
+
+
+def parse(raw):
+    return list(parse_lines(raw.decode("utf-8-sig").splitlines()))
 
 
 def verdict_text(value):

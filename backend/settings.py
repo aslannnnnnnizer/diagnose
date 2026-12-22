@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.getenv("DIAGNOSE_DATA", ROOT / ".runtime")).resolve()
 WIN = os.name == "nt"
 NODE = ROOT / ".toolchain/node_modules" / ("node-win-x64/bin/node.exe" if WIN else "node-linux-x64/bin/node")
+DEFAULT_VALIDATION_FEEDBACK = {"maxIssues": 30, "maxFeedbackChars": 12000}
 
 
 def read(path):
@@ -37,6 +38,21 @@ def credential_name(provider):
     return provider["apiKeyEnv"]
 
 
+def positive(value, name, *, unlimited=False):
+    if unlimited and value is None:
+        return value
+    if type(value) is not int or value < 1:
+        raise ValueError(f"invalid {name}")
+    return value
+
+
+def configured_budget(defaults, overrides):
+    if not isinstance(overrides, dict) or set(overrides) - {"steps", "seconds"}:
+        raise ValueError("invalid budget")
+    return {key: positive(overrides.get(key, defaults[key]), key, unlimited=True)
+            for key in ("steps", "seconds")}
+
+
 class Settings:
     def __init__(self, path=None):
         self.demo = not path
@@ -48,21 +64,48 @@ class Settings:
             v = urlparse(self.viewer)
             if v.scheme not in ("http","https") or not v.hostname or v.username:
                 raise ValueError("invalid viewer origin")
-        self.levels = read(ROOT/"diagnosis/profiles/levels.json")
-        self.concurrency = int(self.cfg.get("concurrency",2))
-        if not 1 <= self.concurrency <= 32:
-            raise ValueError("invalid concurrency")
-        for name, level in self.levels.items():
-            level.update(self.cfg.get(name,{}).get("budget",{}))
-            if any(type(x) is not int or x < 1 for x in level.values()):
-                raise ValueError("invalid budget")
+        builtin = read(ROOT/"diagnosis/profiles/levels.json")
+        directory = self.cfg.get("levels", {name: {} for name in builtin})
+        if not isinstance(directory, dict) or not directory:
+            raise ValueError("configure at least one investigation level")
+        self.levels, self.level_info = {}, {}
+        for name, entry in directory.items():
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) or not isinstance(entry, dict):
+                raise ValueError("invalid investigation level")
+            legacy = self.cfg.get(name, {})
+            if not isinstance(legacy, dict):
+                raise ValueError("invalid investigation level configuration")
+            defaults = builtin.get(name, builtin["basic"])
+            budget = configured_budget({k: defaults[k] for k in ("steps", "seconds")}, legacy.get("budget", {}))
+            self.levels[name] = configured_budget(budget, entry.get("budget", {}))
+            label = entry.get("label", defaults.get("label") if name in builtin else name)
+            description = entry.get("description", defaults.get("description", "") if name in builtin else "")
+            if not isinstance(label, str) or not label.strip() or not isinstance(description, str):
+                raise ValueError("invalid investigation level label")
+            self.level_info[name] = dict(id=name, label=label, description=description)
+        # A deployment may hide a built-in level from the workbench without
+        # making previously saved batches of that level unrecoverable.
+        for name, defaults in builtin.items():
+            if name not in self.levels:
+                self.levels[name] = configured_budget(
+                    {k: defaults[k] for k in ("steps", "seconds")}, self.cfg.get(name, {}).get("budget", {}))
+        self.default_level = self.cfg.get("defaultLevel", "basic" if "basic" in self.level_info else next(iter(self.level_info)))
+        if self.default_level not in self.level_info:
+            raise ValueError("invalid defaultLevel")
+        self.concurrency = positive(self.cfg.get("concurrency", 8), "concurrency")
+        self.max_upload_bytes = positive(self.cfg.get("maxUploadBytes"), "maxUploadBytes", unlimited=True)
+        workbench = self.cfg.get("workbench", {})
+        self.page_size = positive(workbench.get("pageSize", 200), "workbench.pageSize")
+        self.poll_interval = positive(workbench.get("pollIntervalMs", 2000), "workbench.pollIntervalMs")
+        self.busy_timeout = positive(self.cfg.get("database", {}).get("busyTimeoutSeconds", 30), "database.busyTimeoutSeconds")
+        self.runtime_options()
         self.env = {k:v for k,v in os.environ.items() if k.upper() in
                     {"PATH","SYSTEMROOT","WINDIR","TEMP","TMP","PATHEXT","COMSPEC","LANG","LD_LIBRARY_PATH"}}
         self.env["PYTHONUTF8"] = "1"
         self.display_name = self.cfg.get("displayName", "Diagnose")
         if not isinstance(self.display_name, str) or not self.display_name.strip() or len(self.display_name) > 120:
             raise ValueError("invalid displayName")
-        if self.cfg.get("investigationDeclarations", "off") not in ("off", "observe", "enforce"):
+        if self.cfg.get("investigationDeclarations", "observe") not in ("off", "observe", "enforce"):
             raise ValueError("investigationDeclarations must be off, observe or enforce")
         for name in self.cfg.get("passEnv", []):
             self.env[name] = os.environ[name]
@@ -107,6 +150,59 @@ class Settings:
                      models=[dict(id=m["id"], name=m.get("name") or m["id"]) for m in profile["models"]])
                 for name, profile in self.providers.items()]
 
+    def level_choices(self):
+        return [dict(info, budget=self.levels[name]) for name, info in self.level_info.items()]
+
+    def budget(self, level, overrides=None):
+        if level not in self.levels:
+            raise ValueError("未知调查等级")
+        return configured_budget(self.levels[level], {} if overrides is None else overrides)
+
+    def runtime_options(self):
+        cfg = self.cfg
+        skill = cfg.get("skillResources", {})
+        validation = cfg.get("validationFeedback", {})
+        reminder = cfg.get("repeatToolReminder", {})
+        compaction = {"auto": False, "headroomTokens": 4096, "thresholdRatio": .8,
+                      "retainRatio": .16, **cfg.get("compaction", {})}
+        # retainTokens and retainRatio are alternative native knobs.
+        if "retainTokens" in cfg.get("compaction", {}) and "retainRatio" not in cfg.get("compaction", {}):
+            compaction.pop("retainRatio")
+        prune_config = cfg.get("pruner") or {}
+        # Preserve the old implicit head/tail budgets when an explicitly
+        # smaller threshold is carried over from an earlier configuration.
+        threshold = positive(prune_config.get("thresholdChars",32768),"pruner.thresholdChars")
+        legacy_size = threshold < 32768
+        pruner = {"enabled": False, "thresholdChars": threshold,
+                  "headChars": 4096 if legacy_size else 16384,
+                  "tailChars": 1024 if legacy_size else 8192, **prune_config}
+        repeat = {"enabled": True, "thresholds": [3, 5, 8], "argumentsPreviewChars": 2000, **reminder}
+        for name, value in (("compaction.auto", compaction["auto"]), ("pruner.enabled", pruner["enabled"]),
+                            ("repeatToolReminder.enabled", repeat["enabled"])):
+            if type(value) is not bool:
+                raise ValueError(f"invalid {name}")
+        for name in ("headChars","tailChars"):
+            if type(pruner[name]) is not int or pruner[name] < 0:
+                raise ValueError(f"invalid pruner.{name}")
+        thresholds = repeat["thresholds"]
+        if (not isinstance(thresholds,list) or not thresholds or
+                any(type(t) is not int or t < 2 for t in thresholds) or len(set(thresholds)) != len(thresholds)):
+            raise ValueError("invalid repeatToolReminder.thresholds")
+        positive(repeat["argumentsPreviewChars"],"repeatToolReminder.argumentsPreviewChars")
+        catalog_length = positive(cfg.get("skillCatalogDescriptionMaxLength", 1000),"skillCatalogDescriptionMaxLength")
+        if catalog_length < 3:
+            raise ValueError("invalid skillCatalogDescriptionMaxLength")
+        return dict(
+            compaction=compaction, pruner=pruner, repeatToolReminder=repeat,
+            maxParallelToolCalls=positive(cfg.get("maxParallelToolCalls", 20), "maxParallelToolCalls"),
+            skillCatalogDescriptionMaxLength=catalog_length,
+            skillResources=dict(
+                maxFileBytes=positive(skill.get("maxFileBytes"), "skillResources.maxFileBytes", unlimited=True),
+                pageChars=positive(skill.get("pageChars", 32000), "skillResources.pageChars", unlimited=True)),
+            validationFeedback=dict(
+                maxIssues=positive(validation.get("maxIssues", DEFAULT_VALIDATION_FEEDBACK["maxIssues"]), "validationFeedback.maxIssues", unlimited=True),
+                maxFeedbackChars=positive(validation.get("maxFeedbackChars", DEFAULT_VALIDATION_FEEDBACK["maxFeedbackChars"]), "validationFeedback.maxFeedbackChars", unlimited=True)))
+
     def category_catalog(self):
         if "categoryCatalog" not in self.cfg:
             return None
@@ -149,14 +245,19 @@ class Settings:
         legacy_demo = current["revision"].startswith("demo:") and re.fullmatch(r"[0-9a-f]{64}", selection["revision"])
         if not legacy_demo and current["revision"] != selection["revision"]:
             raise ModelUnavailable("该批次的模型连接配置已变更，请恢复原配置后重试")
-        profile = self.providers[selection["provider"]]
+        # Normalize runtime defaults after verifying the stored revision, so
+        # adding a framework default does not invalidate legacy selections.
+        profile = deepcopy(self.providers[selection["provider"]])
+        profile.setdefault("streamIdleTimeoutMs", 600000)
         env = dict(self.env)
         env[credential_name(profile)] = self.credential(profile)
         return profile, env
 
     def profile(self, level, snapshot, run, selection, provider):
+        if level not in self.levels:
+            raise ValueError("调查等级配置已移除")
         cfg = deepcopy(self.cfg)
-        extra = cfg.get(level,{})
+        extra = {**cfg.get(level, {}), **cfg.get("levels", {}).get(level, {})}
         def paths(k):
             return [str((self.base/p).resolve()) for p in cfg.get(k,[])+extra.get(k,[])]
         servers = cfg["servers"] + extra.get("servers",[])
@@ -168,6 +269,9 @@ class Settings:
             sources[name] = cfg["sources"][name]
             if sources[name]["kind"] not in ("execution","rule","history"):
                 raise ValueError("invalid evidence type")
+            server.setdefault("toolCallTimeoutMs", 180000)
+            server.setdefault("maxInstructionBytes", 65536)
+            server.setdefault("catalogDescriptionMaxLength", 512)
             if server["transport"] == "stdio":
                 if server["command"] == "@python":
                     server["command"] = sys.executable
@@ -177,18 +281,20 @@ class Settings:
                 server.setdefault("headers",{}).update({"X-Diagnose-Snapshot":snapshot,"X-Diagnose-Run":run})
             else:
                 raise ValueError("unknown transport")
-        schema = read(ROOT/"diagnosis/schemas/report-v3.json")
-        declarations = cfg.get("investigationDeclarations", "off")
+        schema = read(ROOT/"diagnosis/schemas/report-v4.json")
+        declarations = cfg.get("investigationDeclarations", "observe")
         prompt = (ROOT/"diagnosis/prompts/task.md").read_text("utf8")
         if declarations != "off":
             prompt += "\n"+(ROOT/"diagnosis/prompts/declaration.md").read_text("utf8")
         if selection["catalog"]:
             prompt += "\n本批次错误类别目录 " + json.dumps(selection["catalog"]["categories"], ensure_ascii=False)
-        prompt += "\n本轮预算 "+str(self.levels[level]["steps"])+" 步。来源性质 "+json.dumps(
+        budget = selection.get("budget") or self.budget(level)
+        steps = budget["steps"]
+        prompt += "\n本轮预算 "+("不限制调查步数。" if steps is None else str(steps)+" 步。")+"来源性质 "+json.dumps(
             {name:src["kind"] for name,src in sources.items()})
         for p in paths("prompts"):
             prompt += "\n"+Path(p).read_text("utf8")
-        return dict(compaction=cfg.get("compaction",{}),pruner=cfg.get("pruner"),steps=self.levels[level]["steps"], skills=paths("skills"),servers=servers,
+        return dict(**self.runtime_options(), steps=steps, skills=paths("skills"),servers=servers,
                     sources=sources,model=selection["model"],providerId=selection["provider"],provider=provider,
                     catalog=selection["catalog"],snapshot=snapshot,reportSchema=schema,prompt=prompt,declarations=declarations,
                     python=sys.executable,root=str(ROOT))
