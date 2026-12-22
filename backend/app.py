@@ -6,7 +6,8 @@ from fastapi import FastAPI, HTTPException, Request, Response, Query
 from fastapi.staticfiles import StaticFiles
 from fastapi.concurrency import run_in_threadpool
 from .settings import ModelUnavailable, Settings, ROOT, DATA
-from .storage import Store, parse
+from .sample import parse
+from .storage import Store
 from .tasks import Scheduler
 
 

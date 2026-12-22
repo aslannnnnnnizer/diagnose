@@ -2,7 +2,7 @@
 
 ## 单机部署
 
-在仓库根目录执行 README 的脚本。也可在 moto 中依次运行以下命令。
+在仓库根目录执行 [README](../README.md) 中的启动脚本，也可在 moto 环境运行。
 
 ```sh
 python -m pip install -r requirements.lock
@@ -11,36 +11,60 @@ python -m pytest tests -q --basetemp=.diagnose-pytest
 python -m backend.app
 ```
 
-pytest 会清理指定的专用临时目录，勿指向数据目录。构建需要能访问依赖源，封闭环境请提前准备对应平台的 npm、pnpm、pip 镜像或缓存。源码压缩包不含 node_modules 或模型。工具链只安装到 .toolchain，Python 依赖安装至当前解释器。Windows 建议使用短路径。
+pytest 会清理指定的专用临时目录，勿指向数据目录。构建需要访问依赖源，封闭环境提前准备 npm、pnpm、pip 镜像或缓存。工具链安装至 `.toolchain`，Python 依赖安装至当前解释器。Windows 建议使用短路径。
 
 | 环境变量 | 含义 |
 | --- | --- |
-| DIAGNOSE_HOST、DIAGNOSE_PORT | 默认 127.0.0.1、4327。仅在可信内网按需指定服务地址 |
-| DIAGNOSE_CONFIG | 可信配置文件绝对路径。未提供时使用本机回环模拟模型 |
-| DIAGNOSE_DATA | SQLite 和运行目录，默认仓库的 .runtime |
-| INTERNAL_MODEL_KEY | 接入示例使用的内部模型凭据变量 |
+| `DIAGNOSE_HOST`, `DIAGNOSE_PORT` | 默认 127.0.0.1、4327；受控部署按需指定 |
+| `DIAGNOSE_CONFIG` | 可信配置绝对路径；缺省使用本机合成模型 |
+| `DIAGNOSE_DATA` | SQLite 和运行目录，默认 `.runtime` |
+| `INTERNAL_MODEL_KEY` | 接入示例使用的模型凭据环境变量 |
 
-仅运行一个服务进程管理一个 SQLite 目录。不能开多个 uvicorn workers 或热重载。默认并发 2，通过配置 concurrency 调整。basic.budget 和 deep.budget 可以覆盖 steps 和 seconds，默认分别为 10 步 / 180 秒、25 步 / 600 秒。时间含准备及启动，步骤按 DSH 调查步计算，重试和摘要可能额外请求模型。服务进程需具备创建子进程和终止其进程树的权限。
+一个 SQLite 数据目录由一个服务进程管理，单 worker 启动，默认 `concurrency: 2`。`basic.budget`、`deep.budget` 可覆盖 `steps` 和 `seconds`，默认分别为 10 步 / 180 秒、25 步 / 600 秒。时间包含准备及启动，步数按 DSH 调查步计算，重试和上下文摘要可能增加模型调用。服务账号需具备启动及终止子进程树的权限。
 
-本版没有用户权限与租户隔离。仅授权内部成员访问，使用防火墙、受限账号和目录权限保护数据。除了 SQLite 中的原始样本、事件及展示证据，runs 下还有本次配置和原生会话。日志、提示或完整返回可能包含敏感数据。不要把这些目录当静态内容对外开放。停服后按内部规范备份整个数据目录及对应快照，清理由内部保留策略决定。硬终止服务后先确认没有遗留 Worker 再重启。
+当前为可信内网单机工具，访问者共享批次及操作权限。使用部署网络、受限账号和目录权限保护数据。SQLite 保存原始样本、事件和可展示证据，`runs` 保存运行配置及原生会话，两者均可能包含内部数据。停服后按内部规范备份数据目录及对应快照，清理数据遵循内部保留策略。硬终止服务后核对遗留 Worker 再重启。
 
 ## 接口及故障状态
 
-Web 和服务同源。所有 POST 需要 X-Diagnose 请求头，值为 1，用于限制跨站表单提交，不提供用户身份验证。
+Web 与服务同源。所有 POST 需要 `X-Diagnose: 1` 请求头来限制跨站表单提交。内部部署的访问控制由部署方提供。
 
 | 接口 | 行为 |
 | --- | --- |
-| GET /api/config | 获取模式、显示名称、解析器、可选模型和演示样本 |
-| POST /api/batches?level=basic&name=test&file=samples.jsonl | 请求体为原始 UTF-8 文件，最多 10 MiB 和 500 条非空行。可同时指定 `provider` 与 `model`，省略时使用部署默认值 |
-| GET /api/batches | 批次摘要，最新在前 |
-| GET /api/batches/{id} | 样本、事件、证据和报告 |
-| POST /api/batches/{id}/stop 或 retry | 停止或重试未完成样本 |
-| GET /api/batches/{id}/export | 导出当前全部行的 JSONL，未完成行也保留状态 |
+| `GET /api/config` | 获取模式、名称、解析器、可选模型和演示样本 |
+| `POST /api/batches?level=basic&name=test&file=samples.jsonl` | 原始 UTF-8 文件，最多 10 MiB、500 条非空行。可指定 `provider`、`model`，省略时使用默认值 |
+| `GET /api/batches` | 批次摘要，最新在前 |
+| `GET /api/batches/{id}` | 样本、事件、证据和报告 |
+| `POST /api/batches/{id}/stop` 或 `retry` | 停止批次或重试未完成样本 |
+| `GET /api/batches/{id}/export` | 导出全部样本行的 JSONL，包括未完成状态 |
 
-invalid_row / prepare_error 在业务调查前发生，检查关联和下载。worker_error 检查本地 Node、构建产物、启动依赖及 MCP 配置。model_unavailable 检查所选连接的配置和凭据。历史批次的 strict_tool_unsupported 表示连接或 Schema 无法启用严格工具解码，新版调查声明优先使用严格解码并允许回退。model_error 检查 Provider 地址和流式工具协议。budget 与 timeout 分别为步数和时间耗尽。invalid_evidence / invalid_report 检查可展示观测和报告约定。interrupted / cancelled 分别表示服务中断、用户停止。insufficient 是有效的缺证报告，submitted 表示有根因的报告通过结构校验。
+| 状态 | 排查内容 |
+| --- | --- |
+| `invalid_row`, `prepare_error` | 输入、样本关联、日志获取和准备结果 |
+| `worker_error` | 本地 Node、构建产物、启动依赖及 MCP 配置 |
+| `model_unavailable`, `model_error` | 模型配置、凭据、Provider 端点和流式工具协议 |
+| `strict_tool_unsupported`（历史状态） | 连接或 Schema 的严格解码兼容，现行声明优先尝试并允许回退 |
+| `budget`, `timeout` | 步数或时间预算耗尽 |
+| `invalid_evidence`, `invalid_report` | 执行观测及报告协议 |
+| `interrupted`, `cancelled` | 服务中断或用户停止 |
+| `insufficient`, `submitted` | 有效完成的缺证报告或已定位报告 |
 
-## 验收清单
+## 联调与验收
 
-自动测试覆盖包清单、模型工具目录、技能与并行工具调用、长结果裁剪、上下文摘要、错误证据、错误图、成对样本和独立异常、证据缺失、判词冲突、预算与超时、取消、恢复、重试及导出。CI 在 Ubuntu 和 Windows 上执行同一套合成测试。
+1. 使用合成配置、准备模块及取证工具运行自动测试，再验证内部模型连接的实际流式工具调用。
+2. 依次接入真实准备模块、Trace、业务判据及可用知识库，核对证据编号、快照、缺失状态和原始定位。
+3. 使用 [合成 JSONL](../examples/samples.jsonl) 或内部固定样本检查工作台、过程判断、报告、因果图及导出。关闭后重新打开页面核对服务端运行状态及数据恢复。
+4. 配置内部解析器，分别核对整条日志的空 `locator` 和证据弹窗的实际位置。
+5. 固定样本、快照及模型与资源版本，按[归因方法](diagnosis.md#效果验证)复核业务准确性和调用成本。
 
-人工验收可上传 examples/samples.jsonl 选择深入级，关闭页面后重新打开，检查三条结果、故障图、阶段判断和证据弹窗。刷新应保留所选样本。配置示例 HTML 后，核对直接打开 trace视图发送空位置，从证据弹窗进入时发送实际字段。重启服务后在批次记录中查看已完成结果。真实模型、内网认证、HTTP MCP、解析器实际跳转和定位质量由内部环境验收。
+自动测试覆盖包清单、原生模型工具目录、Skill、并行调用、长结果裁剪、上下文摘要、证据与因果图、缺证、判词冲突、预算、取消、恢复、重试及导出。CI 在 Ubuntu 和 Windows 上执行同一套合成测试。
+
+### 内部待验收事项
+
+依据 [Issue #1](https://github.com/aslannnnnnnizer/diagnose/issues/1) 的 2026-12-16 台账，当前需要内部验证的事项包括：
+
+- C1 / D5 实际网关的请求扩展开关、流式工具及严格 Schema 兼容。确认关闭思考生效后，在固定样本对照耗时、模型用量和人工复核结果。
+- C2 / C3 / C4 / C6 / D2 正式错误类别、主归因口径、因果关系、专项判据读取、查后判断覆盖率、报告及导出质量。
+- C5 真实评测模板、人工标注及未知文本的回退，核实原文、分值、理由和评测引用。
+- D4 / D6 Trace 插件和内部查看器对 `locator` 的可寻址范围达成一致，补齐字段块锚点，分别核对整轮、过滤或通配结果和深层实例的定位。框架嵌入与精确跳转分别验收。
+
+真实日志、内网认证、实际 MCP 与模型及业务判据由内部验收。已完成及历史事项仍可通过 Git 提交 `dfd7648` 的 `docs/issue-1-tracking.md` 和对应 Issue 追溯。

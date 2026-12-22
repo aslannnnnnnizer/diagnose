@@ -9,7 +9,7 @@ import time
 from queue import Queue, Empty
 from .settings import ModelUnavailable, NODE, ROOT, WIN
 from .report import interrupt_observations, observation
-from .storage import verdict_text
+from .sample import verdict_text
 from .verdict import presentation
 
 
