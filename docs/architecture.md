@@ -51,6 +51,13 @@
 
 [两版优化图对比](architecture-images/evidence-refinement/comparison.png)
 
+### 单样本调查与资源调用示例
+
+以下采用合成样本展示自主调查过程。实际检查顺序、轮次及资源调用由本次观测决定。
+
+- [自主调查 Loop 单样本运行示例](architecture-images/sample-investigation/sample-investigation-loop.png)
+- [核心资源驱动的自主归因运行链路](architecture-images/sample-investigation/sample-resource-consumption.png) — 按调查阶段展现原始资源的转化形态、装载、调用及作用。
+
 ## 一次调查
 
 1. Web 上传原始 JSONL 并选择模型连接。FastAPI 在 SQLite 中一次性写入批次、选择的模型、类别目录快照和各行。批次内 id 唯一，行号保留。无效行单独记错。判词展示可由内部准备模块提供。
